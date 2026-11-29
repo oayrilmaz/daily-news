@@ -1,4 +1,4 @@
-name: Build COSMOS X Curiosity Queue + Distinct Visuals
+name: COSMOS v9.5.7 - OpenAI Site Q&A and Public Timeline
 
 on:
   workflow_dispatch:
@@ -9,13 +9,14 @@ permissions:
   contents: write
 
 concurrency:
-  group: cosmos-global-qa-v6-2
+  group: cosmos-openai-site-qa-v957
   cancel-in-progress: false
 
 jobs:
   build:
+    if: ${{ github.event_name != 'schedule' || vars.COSMOS_AUTO_SITE_PUBLISH_ENABLED == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: Checkout latest main
         uses: actions/checkout@v4
@@ -31,56 +32,55 @@ jobs:
           git fetch origin main
           git checkout main
           git reset --hard origin/main
-      - name: Validate updated generator
+      - name: Validate OpenAI-only generator and visual renderer
         run: |
-          node --check scripts/cosmos_real_questions_v6_2.mjs
-          COSMOS_QA_SELF_TEST=1 node scripts/cosmos_real_questions_v6_2.mjs
-          python -m py_compile scripts/cosmos_x_visual_cards.py
-      - name: Build source-verified real questions, answers, Grok insights and YouTube links
+          node --check scripts/cosmos_openai_site_qa_v957.mjs
+          COSMOS_QA_SELF_TEST=1 node scripts/cosmos_openai_site_qa_v957.mjs
+          python -m py_compile scripts/cosmos_site_qa_cards_v957.py
+      - name: Generate source-verified Q&A and verified YouTube links for COSMOS website
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
           COSMOS_QA_OPENAI_MODEL: ${{ vars.COSMOS_QA_OPENAI_MODEL || 'gpt-4.1-mini' }}
-          COSMOS_QA_GROK_MODEL: ${{ vars.COSMOS_QA_GROK_MODEL || 'grok-4.3' }}
           COSMOS_QA_DAILY_COUNT: ${{ vars.COSMOS_QA_DAILY_COUNT || '7' }}
           SITE_ORIGIN: https://ptdtoday.com
-        run: node scripts/cosmos_real_questions_v6_2.mjs
-      - name: Install social visual dependency
+        run: node scripts/cosmos_openai_site_qa_v957.mjs
+      - name: Install illustration dependency
         run: python -m pip install --disable-pip-version-check 'Pillow>=10,<13'
-      - name: Generate verified preview cards
-        run: python scripts/cosmos_x_visual_cards.py
-      - name: Validate Q&A outputs
-        shell: bash
+      - name: Render site preview cards
+        run: python scripts/cosmos_site_qa_cards_v957.py
+      - name: Validate new site pages and public-only timeline feed
         run: |
           node - <<'NODE'
           const fs=require('fs');
-          const q=JSON.parse(fs.readFileSync('data/social-queue.json','utf8'));
-          if(q.policy?.mode!=='cosmos_real_qa_v6_2')throw Error('Not the validated v6.2 real-question queue');
-          if(!Array.isArray(q.items)||q.items.length<5||q.items.length>10)throw Error('Invalid Q&A count');
+          const q=JSON.parse(fs.readFileSync('data/cosmos-openai-qa-queue.json','utf8'));
+          const f=JSON.parse(fs.readFileSync('data/cosmos-openai-qa-timeline.json','utf8'));
+          if(q.policy?.mode!=='cosmos_openai_qa_v957'||q.policy?.site_only!==true)throw Error('Unexpected site output');
+          if(q.policy.automatic_platforms.length||!Array.isArray(q.items)||q.items.length<5||q.items.length>10)throw Error('Unsafe site batch');
+          if(f.public_only!==true || !Array.isArray(f.items))throw Error('Invalid public archive');
           for(const item of q.items){
-            if(item.content_kind!=='discovery'||!item.enabled||!item.discovery?.real_question)throw Error('Not a real sourced question');
-            if(item.grok_approved!==false)throw Error('Automated mentions must not be enabled');
-            if(!item.discovery?.grok_perspective || !item.discovery?.full_answer || !item.discovery?.youtube?.video_id)throw Error('Missing Grok/answer/video');
-            const src=new URL(item.source_url);
-            if(src.hostname!=='ptdtoday.com'||!/^\/q\/realqa-[a-z0-9-]+\.html$/.test(src.pathname))throw Error('Invalid COSMOS destination');
-            if(!fs.existsSync(src.pathname.slice(1)))throw Error('Q&A page not found');
-            const image=new URL(item.discovery.visual_card_url);
-            if(image.hostname!=='ptdtoday.com'||!fs.existsSync(image.pathname.slice(1)))throw Error('Image not found');
-            const png=fs.readFileSync(image.pathname.slice(1));
-            if(png.subarray(0,8).toString('hex')!=='89504e470d0a1a0a')throw Error('Invalid image');
+            if(item.enabled!==false || item.platforms?.length)throw Error('Social publication must be disabled');
+            if(!item.discovery?.real_question||!item.discovery?.full_answer||!item.discovery?.youtube?.video_id)throw Error('Unverified Q&A');
+            if('grok_perspective' in item.discovery)throw Error('Unexpected Grok dependency');
+            const link=new URL(item.source_url);if(link.hostname!=='ptdtoday.com'||!/^\/q\/realqa-[a-z0-9-]+\.html$/.test(link.pathname))throw Error('Bad page URL');
+            if(!fs.existsSync(link.pathname.slice(1)))throw Error('Missing question page');
+            const img=new URL(item.discovery.visual_card_url);
+            if(img.hostname!=='ptdtoday.com'||!fs.existsSync(img.pathname.slice(1)))throw Error('Missing card');
+            const bytes=fs.readFileSync(img.pathname.slice(1));
+            if(bytes.subarray(0,8).toString('hex')!=='89504e470d0a1a0a')throw Error('Bad image');
+            if(!f.items.some(row=>row.id===item.id&&row.visibility==='public'&&row.type==='cosmos_editorial_question'))throw Error('Question absent from public timeline');
           }
-          console.log(`Validated ${q.items.length} REAL questions + sources + Grok + YouTube + PNG + COSMOS pages`)
+          console.log(`Validated ${q.items.length} OpenAI source-verified Q&A pages, images, YouTube links and public timeline markers`);
           NODE
-      - name: Commit public Q&A assets and queue
+      - name: Commit website and public archive assets only
         run: |
           git config user.name github-actions
           git config user.email github-actions@users.noreply.github.com
-          git add data/social-queue.json data/cosmos-real-qa-latest.json data/cosmos-real-qa-history.json data/cosmos-trending-review.json q/ sitemap-cosmos.xml assets/cosmos-x-cards/
+          git add data/cosmos-openai-qa-queue.json data/cosmos-openai-qa-timeline.json data/cosmos-real-qa-latest.json data/cosmos-real-qa-history.json data/cosmos-trending-review.json q/ sitemap-cosmos.xml assets/cosmos-x-cards/
           if git diff --cached --quiet; then
-            echo 'No new verified Q&A content. Existing queue remains unchanged.'
+            echo 'No new site Q&A assets; existing archive preserved.'
             exit 0
           fi
-          git commit -m 'Build source-verified COSMOS Q&A with Grok and YouTube'
+          git commit -m 'Publish COSMOS verified Q&A using OpenAI only'
           git pull --rebase origin main
           git push origin main

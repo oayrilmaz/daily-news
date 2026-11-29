@@ -1,109 +1,60 @@
-name: PTD Today Social Auto Publish
+name: PTD Today LinkedIn Manual Publish (X disabled)
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "preview makes no API calls; verify-x checks X credentials without posting; live publishes if the safety switch is enabled"
+        description: "preview is read-only; live requires LINKEDIN_AUTOPUBLISH_ENABLED=true"
         required: true
         default: preview
         type: choice
         options:
           - preview
-          - verify-x
           - live
-      platform:
-        description: "Platform to process"
-        required: true
-        default: all
-        type: choice
-        options:
-          - all
-          - linkedin
-          - x
-
-  # Launch cadence: ten spaced X opportunities per day, one post per run.
-  # X can publish up to MAX_X_PER_DAY from the validated evergreen queue.
-  # Trending-topic review items are excluded from automatic X posts.
-  # GitHub cron uses UTC; local times shift with daylight saving.
-  schedule:
-    - cron: "15 12 * * *"
-    - cron: "15 13 * * *"
-    - cron: "15 14 * * *"
-    - cron: "15 15 * * *"
-    - cron: "15 16 * * *"
-    - cron: "15 17 * * *"
-    - cron: "15 18 * * *"
-    - cron: "15 19 * * *"
-    - cron: "15 20 * * *"
-    - cron: "15 21 * * *"
 
 permissions:
   contents: write
 
 concurrency:
-  group: ptdtoday-social-autopublish
+  group: ptdtoday-linkedin-manual-publisher
   cancel-in-progress: false
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
-
-      - name: Validate publisher syntax
+          node-version: '24'
+      - name: Validate publisher
         run: node --check scripts/social_autopublish.mjs
-
-      - name: Explain scheduled publishing policy
-        run: |
-          echo 'Scheduled jobs publish only when SOCIAL_AUTOPUBLISH_ENABLED=true in repository variables.'
-          echo 'Manual runs use the selected preview / verify-x / live mode.'
-          echo 'Publisher refuses unsafe or unapproved @mentions; no policy is bypassed.'
-
-      - name: Publish / preview queued Cosmos posts
+      - name: LinkedIn only - optional manual publication
         env:
-          SOCIAL_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || (vars.SOCIAL_AUTOPUBLISH_ENABLED == 'true' && 'live' || 'preview') }}
-          SOCIAL_PLATFORM: ${{ github.event_name == 'workflow_dispatch' && inputs.platform || 'all' }}
-          SOCIAL_AUTOPUBLISH_ENABLED: ${{ vars.SOCIAL_AUTOPUBLISH_ENABLED || 'false' }}
-          # review = only queue items marked grok_approved; auto requires X-policy
-          # authorization to contact @grok and is limited to 1 mention per UTC day.
-          SOCIAL_GROK_MODE: ${{ vars.SOCIAL_GROK_MODE || 'review' }}
-          SOCIAL_GROK_POLICY_AUTHORIZED: ${{ vars.SOCIAL_GROK_POLICY_AUTHORIZED || 'false' }}
-
-          MAX_LINKEDIN_PER_DAY: "1"
-          MAX_X_PER_DAY: ${{ vars.COSMOS_QA_DAILY_COUNT || '7' }}
-          MAX_LINKEDIN_PER_RUN: "1"
-          MAX_X_PER_RUN: "1"
-
+          SOCIAL_MODE: ${{ inputs.mode }}
+          SOCIAL_PLATFORM: linkedin
+          SOCIAL_AUTOPUBLISH_ENABLED: ${{ vars.LINKEDIN_AUTOPUBLISH_ENABLED || 'false' }}
+          SOCIAL_GROK_MODE: 'off'
+          MAX_LINKEDIN_PER_DAY: '1'
+          MAX_LINKEDIN_PER_RUN: '1'
           LINKEDIN_VERSION: ${{ vars.LINKEDIN_VERSION || '202609' }}
           LINKEDIN_ACCESS_TOKEN: ${{ secrets.LINKEDIN_ACCESS_TOKEN }}
           LINKEDIN_AUTHOR_URN: ${{ secrets.LINKEDIN_AUTHOR_URN }}
-
-          X_API_KEY: ${{ secrets.X_API_KEY }}
-          X_API_SECRET: ${{ secrets.X_API_SECRET }}
-          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
-          X_ACCESS_TOKEN_SECRET: ${{ secrets.X_ACCESS_TOKEN_SECRET }}
         run: node scripts/social_autopublish.mjs
-
-      - name: Commit publish state if live publishing changed it
+      - name: Record LinkedIn publication state only
         run: |
           if git diff --quiet -- data/social-published.json; then
-            echo "No publish-state changes."
+            echo 'No new LinkedIn publication.'
             exit 0
           fi
-
-          git config user.name "github-actions"
-          git config user.email "github-actions@users.noreply.github.com"
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
           git add data/social-published.json
-          git commit -m "Record PTD Today social publication"
+          git commit -m 'Record manual LinkedIn publication'
+          git pull --rebase origin main
           git push origin main
