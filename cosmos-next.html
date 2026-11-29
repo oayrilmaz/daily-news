@@ -10815,9 +10815,15 @@ window.cosmosOneTouchBridgeV9563 = {
    overlay.innerHTML='<section class="cosmos929-dialog" role="dialog" aria-modal="true" aria-label="Global questions archive"><div class="cosmos929-dialog-head"><h2>Global questions</h2><button type="button" data-close>Close ✕</button></div><p>Public, source-linked questions only. Categories and source-region tags reflect recorded evidence, not a worldwide popularity ranking.</p><div id="cosmos929ArchiveBody">Loading public questions…</div></section>';
    document.body.appendChild(overlay);overlay.onclick=e=>{if(e.target===overlay||e.target.closest('[data-close]'))overlay.remove();};
    try{
-     const response=await fetch('/data/cosmos-public-timeline.json',{credentials:'omit',cache:'no-store'});
-     if(!response.ok)throw Error('Unable to retrieve public questions.');
-     const r=await response.json();if(r.public_only!==true||!Array.isArray(r.items))throw Error('The feed did not contain a valid public-only collection.');
+     // Public editorial feeds only; no private Life Worker data and no X API.
+     const sources=['/data/cosmos-public-timeline.json','/data/cosmos-openai-qa-timeline.json'];
+     const feeds=await Promise.all(sources.map(async file=>{
+       try{const response=await fetch(file,{credentials:'omit',cache:'no-store'});
+         if(!response.ok)return [];
+         const data=await response.json();return data.public_only===true&&Array.isArray(data.items)?data.items:[];
+       }catch{return [];}
+     }));
+     const r={items:feeds.flat()};
      const items=r.items.filter(x=>x?.visibility==='public'&&x.type==='cosmos_editorial_question'&&safeUrl(x.url)&&Number.isFinite(Date.parse(x.published_at)))
        .sort((a,b)=>Date.parse(b.published_at)-Date.parse(a.published_at)).slice(0,300);
      const cats=unique(items.map(x=>x.category||'Other')),regions=unique(items.flatMap(taggedRegions));
@@ -12377,6 +12383,24 @@ html.cosmos946-business-owner-ready #sheet.business-modal[data-business-tab="met
   let lastWheelShift = 0;
   let monitorLock = false;
   let momentItems = [];
+  // v9.5.7: OPTIONAL public editorial markers. Private and Business D1 moments stay isolated.
+  let publicQALayerEnabled=false,publicQAMoments=[],publicQAError='';
+  async function loadPublicQALayer(){
+    try{
+      const r=await fetch('/data/cosmos-openai-qa-timeline.json',{credentials:'omit',cache:'no-store'});
+      if(!r.ok)throw Error('Public Q&A archive is not deployed yet.');
+      const data=await r.json();if(data.public_only!==true||!Array.isArray(data.items))throw Error('Invalid public-only Q&A archive.');
+      publicQAMoments=data.items.filter(x=>x?.visibility==='public'&&x.type==='cosmos_editorial_question'&&
+        /^realqa-[a-z0-9-]+$/.test(String(x.id||''))&&Number.isFinite(Date.parse(x.published_at))&&
+        /^https:\/\/ptdtoday\.com\/q\/realqa-[a-z0-9-]+\.html$/.test(String(x.url||'')))
+        .slice(0,500).map(x=>({id:x.id,date:x.published_at,kind:'text',locked:false,
+          title:x.question,content_preview:x.short_answer||'',audience:'public',audience_label:'Public COSMOS Q&A · site editorial',
+          is_mine:false,origin:'site-public-question',source_url:x.url}));
+      publicQAError='';
+    }catch(e){publicQAError=String(e?.message||'Public Q&A archive unavailable.');publicQAMoments=[];}
+    drawStations();if(menuOpen)renderMenu();
+  }
+
   let momentError = '';
   let momentPartial = false;
   let momentWarning = '';
@@ -12509,7 +12533,7 @@ function momentChips(item,container){
   container.append(line);
 }
 
-function dayItems(dayKey){return momentItems.filter(x=>toLocalKey(new Date(x.date))===dayKey);}
+function dayItems(dayKey){return (publicQALayerEnabled?momentItems.concat(publicQAMoments):momentItems).filter(x=>toLocalKey(new Date(x.date))===dayKey);}
 
 function stationChoices(items){
   lastFocus=document.activeElement;
@@ -12586,7 +12610,8 @@ function openEmbeddedPage(name,path){
  const approved={'Origins':'/cosmos-original-home.html',
    'Personal Marketplace':'/cosmos-market-personal.html',
    'Business Marketplace':'/cosmos-market-business.html'};
- if(approved[name]!==path)return;
+ if(name==='COSMOS public question'){if(!/^\/q\/realqa-[a-z0-9-]+\.html$/.test(path))return;}
+ else if(approved[name]!==path)return;
  closeMenu();closeEmbeddedPage();
  const overlay=document.createElement('div');overlay.className='co-embedded';
  overlay.setAttribute('role','presentation');
@@ -12627,6 +12652,10 @@ setTimeout(confirmOpen,160);
   }catch(e){fail(e);}
 }
 async function viewStation(item){
+  if(item.origin==='site-public-question'){
+    const u=new URL(item.source_url);if(u.origin!==location.origin || !/^\/q\/realqa-[a-z0-9-]+\.html$/.test(u.pathname))return;
+    return openEmbeddedPage('COSMOS public question',u.pathname);
+  }
   if(item.locked)return previewStation(item);
   const bridge=window.cosmosOneTouchBridgeV9563;
   if(!bridge?.open)return showInformation('COSMOS','The moment viewer is not ready.');
@@ -12808,7 +12837,7 @@ function nativeSelectedDay(){
     {group:'Moments',actions:[
       ['view','View selected day'],['create','Create a moment'],['camera','Camera & capture'],['now','Back to today'],['time','Travel across time']]},
     {group:'Discover',actions:[
-      ['ask','Ask COSMOS'],['news','News & discoveries'],['questions','Global questions'],['origins','Origins']]},
+      ['ask','Ask COSMOS'],['news','News & discoveries'],['questions','Global questions'],['publicqa','Public Q&A on timeline'],['origins','Origins']]},
     {group:'People & places',actions:[
       ['people','Connections'],['together','Together'],['marketplace','Marketplace'],['directory','Find people'],['jobs','Jobs & talent'],['visitors','Profile visitors']]},
     {group:'Your universe',actions:[
@@ -12823,7 +12852,8 @@ function nativeSelectedDay(){
     groups.replaceChildren();
     const status=document.createElement('div');status.className='co-moment-message';
     const count=dayItems(toLocalKey(selected)).length;
-    status.textContent=momentError?'Moments unavailable: '+momentError:
+    if(publicQALayerEnabled && publicQAError)status.textContent=publicQAError;
+    else status.textContent=momentError?'Moments unavailable: '+momentError:
       (momentWarning?momentWarning+' ':'')+
       (count?count+' saved moment'+(count===1?'':'s')+' on this day.':'No saved moments on this day.');
     groups.append(status);
@@ -12836,7 +12866,7 @@ function nativeSelectedDay(){
         if (value==='together'&&currentUniverse==='business') return;
         if (['jobs','visitors'].includes(value)&&currentUniverse!=='business')return;
         const button=document.createElement('button');button.type='button';button.dataset.action=value;
-        button.textContent=(value==='create'&&currentUniverse==='business')?'Create a work moment':label;
+        button.textContent=value==='publicqa'?(publicQALayerEnabled?'Hide public Q&A markers':'Show public Q&A markers'):(value==='create'&&currentUniverse==='business')?'Create a work moment':label;
         button.addEventListener('click',()=>dispatch(value));options.appendChild(button);
       });
       section.appendChild(options);groups.appendChild(section);
@@ -12877,6 +12907,12 @@ function nativeSelectedDay(){
     $('cosmosV956Close').focus();
   }
   function dispatch(action) {
+    if(action==='publicqa'){
+      publicQALayerEnabled=!publicQALayerEnabled;
+      drawStations();renderMenu();
+      if(publicQALayerEnabled && !publicQAMoments.length)void loadPublicQALayer();
+      return;
+    }
     if (action==='camera')return showCameraOptions();
     if (action==='now'){now();closeMenu();return;}
     if (action==='view'){nativeSelectedDay();return;}

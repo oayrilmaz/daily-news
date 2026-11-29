@@ -6,6 +6,12 @@ const STATE_FILE = process.env.SOCIAL_STATE_FILE || "data/social-published.json"
 const MODE = String(process.env.SOCIAL_MODE || "preview").trim().toLowerCase();
 const PLATFORM = String(process.env.SOCIAL_PLATFORM || "all").trim().toLowerCase();
 const ENABLED = String(process.env.SOCIAL_AUTOPUBLISH_ENABLED || "false").trim().toLowerCase() === "true";
+// v9.5.7: No X publishing or @grok automation. Only optional LinkedIn is allowed.
+if (PLATFORM !== 'linkedin') {
+  console.error('COSMOS v9.5.7: X and combined social publishing are disabled. LinkedIn is manual-only.');
+  process.exit(2);
+}
+
 
 // COSMOS Grok experiment: mentions remain opt-in and limited. X requires prior
 // indication of consent for automated @mentions; a single Grok reply does not
