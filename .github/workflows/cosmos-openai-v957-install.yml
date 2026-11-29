@@ -1,0 +1,67 @@
+name: COSMOS v9.5.7 - OpenAI Only Publishing Install
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Validate first; apply installs; rollback restores prior code (site archive stays published)"
+        required: true
+        default: validate
+        type: choice
+        options:
+          - validate
+          - apply
+          - rollback
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cosmos-v957-openai-install
+  cancel-in-progress: false
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout current main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check installer syntax
+        run: python -m py_compile scripts/apply_cosmos_openai_v957.py
+      - name: Validate or apply safe OpenAI publishing update
+        run: python scripts/apply_cosmos_openai_v957.py --mode "${{ inputs.mode }}"
+      - name: Validate installed source syntax
+        if: ${{ inputs.mode != 'rollback' && inputs.mode != 'validate' }}
+        run: |
+          node --check scripts/cosmos_openai_site_qa_v957.mjs
+          node --check scripts/social_autopublish.mjs
+          COSMOS_QA_SELF_TEST=1 node scripts/cosmos_openai_site_qa_v957.mjs
+          python -m py_compile scripts/cosmos_site_qa_cards_v957.py
+      - name: Commit guarded change
+        if: ${{ inputs.mode == 'apply' || inputs.mode == 'rollback' }}
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add -A -- \
+            cosmos-next.html \
+            scripts/social_autopublish.mjs \
+            scripts/cosmos_openai_site_qa_v957.mjs \
+            scripts/cosmos_site_qa_cards_v957.py \
+            .github/workflows/social-queue-builder.yml \
+            .github/workflows/social-autopublish.yml \
+            .github/cosmos-v957-backup/
+          if git diff --cached --quiet; then
+            echo 'No source changes to commit.'
+            exit 0
+          fi
+          git commit -m "COSMOS v9.5.7 - OpenAI-only site Q&A and public timeline"
+          git pull --rebase origin main
+          git push origin main
