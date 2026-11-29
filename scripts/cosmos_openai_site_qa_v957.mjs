@@ -1,4 +1,4 @@
-/** COSMOS OpenAI Site Q&A v9.5.7 — real source questions, OpenAI explanations,
+/** COSMOS OpenAI Site Q&A v9.5.7.2 — real source questions, OpenAI explanations,
  * source-verified YouTube, site-only publication and opt-in public timeline archive.
  * Creates public /q/ pages and static JSON. NEVER posts to social media.
  * Source: Stack Exchange questions with accepted answers. Google Trends RSS signals
@@ -19,7 +19,11 @@ const OPENAI = (process.env.OPENAI_API_KEY || '').trim();
 const YOUTUBE = (process.env.YOUTUBE_API_KEY || '').trim();
 const OPENAI_MODEL = process.env.COSMOS_QA_OPENAI_MODEL || 'gpt-4.1-mini';
 const TARGET = Math.min(10, Math.max(5, Number(process.env.COSMOS_QA_DAILY_COUNT || 7)));
-const MAX_RESEARCH = Math.max(TARGET, Math.min(65, Number(process.env.COSMOS_QA_MAX_RESEARCH || 25)));
+// Keep the seven-question goal without rejecting five or six independently verified items.
+// A partial batch is never padded with unverified, unrelated, or fabricated videos.
+const MIN_PUBLISH = 5;
+// Research additional candidates only if the first ones do not reach the target.
+const MAX_RESEARCH = Math.max(TARGET, Math.min(65, Number(process.env.COSMOS_QA_MAX_RESEARCH || 40)));
 const REVIEW_FILE = 'data/cosmos-trending-review.json';
 const TRENDS_REGIONS = (process.env.COSMOS_TRENDS_REGIONS || 'US,GB,CA,AU,IN,ZA,SG,PH')
   .split(',').map(x=>x.trim().toUpperCase()).filter(x=>/^[A-Z]{2}$/.test(x)).slice(0,10);
@@ -186,8 +190,10 @@ function test(){
  invariant(topicMatch('international space station','Why is the international space station orbiting?'),'trend match');
  invariant(!topicMatch('coffee shop','How does the universe expand?'),'unrelated trend');
  invariant(TARGET>=5&&TARGET<=10,'target range');
+ invariant(MIN_PUBLISH===5 && MIN_PUBLISH<=TARGET,'safe minimum verified batch');
+ invariant(MAX_RESEARCH>=TARGET && MAX_RESEARCH<=65,'bounded research budget');
  invariant(!('XAI_API_KEY' in process.env) || true,'OpenAI-only path independent of XAI');
- console.log('COSMOS OpenAI site Q&A v9.5.7 offline self-checks passed. No network calls or files written.');
+ console.log('COSMOS OpenAI site Q&A v9.5.7.2 offline self-checks passed. No network calls or files written.');
 }
 async function main(){
  if(process.env.COSMOS_QA_SELF_TEST==='1'){test();return}
@@ -224,11 +230,13 @@ async function main(){
    console.log(`Selected ${id}: ${q.question} | YouTube ${video.video_id}`)
   }catch(e){console.warn(`Skipping ${q.site}/${q.question_id}: ${e.message}`)}
  }
- if(outputs.length<TARGET)throw Error(`Only ${outputs.length}/${TARGET} source-checked Q&A posts. Existing queue preserved. Lower COSMOS_QA_DAILY_COUNT only if fewer high-quality verified videos exist.`);
+ if(outputs.length<MIN_PUBLISH)throw Error(`Only ${outputs.length}/${TARGET} source-checked Q&A posts (safe minimum ${MIN_PUBLISH}). Existing queue preserved; no unverified content published.`);
+ if(outputs.length<TARGET)console.warn(`COSMOS VERIFIED PARTIAL BATCH: ${outputs.length}/${TARGET} posts meet all source and YouTube checks; publishing these ${outputs.length} only.`);
+ else console.log(`COSMOS VERIFIED FULL BATCH: ${outputs.length}/${TARGET}.`);
  // Validate every page and caption before writing / replacing the queue.
  const items=outputs.map(({__page,...item})=>item);
  for(const o of outputs){const file=path.join('q',o.id+'.html');fs.mkdirSync('q',{recursive:true});fs.writeFileSync(file,o.__page,'utf8')}
- saveJson(QUEUE,{schema_version:'2.0',updated_at:now,generated_by:'scripts/cosmos_openai_site_qa_v957.mjs',policy:{mode:'cosmos_openai_qa_v957',source:'Real Stack Exchange questions with accepted answers; trend-related questions held for review',youtube:'API-verified public embeddable video',ai_provider:'OpenAI',automatic_platforms:[],site_only:true,visuals:'original_locally_rendered_per_post_1200x630_png',target_count:TARGET},items});
+ saveJson(QUEUE,{schema_version:'2.0',updated_at:now,generated_by:'scripts/cosmos_openai_site_qa_v957.mjs',policy:{mode:'cosmos_openai_qa_v957',source:'Real Stack Exchange questions with accepted answers; trend-related questions held for review',youtube:'API-verified public embeddable video',ai_provider:'OpenAI',automatic_platforms:[],site_only:true,visuals:'original_locally_rendered_per_post_1200x630_png',target_count:TARGET,min_verified_count:MIN_PUBLISH,verified_count:items.length,partial_batch:items.length<TARGET},items});
  // Public-only editorial archive: it is not an authenticated Life Worker moment.
  const oldFeed=readJson(PUBLIC_FEED,{items:[]});
  const feedItems=items.map(x=>({id:x.id,type:'cosmos_editorial_question',visibility:'public',source:'openai_verified_stackexchange',published_at:now,category:x.discovery.domain,question:x.title,short_answer:x.discovery.short_answer,url:x.source_url,image_url:x.discovery.visual_card_url,sources:x.discovery.sources,youtube_url:x.discovery.youtube.url,origin:'site_article'}));
@@ -244,6 +252,6 @@ async function main(){
  history.items=[...(history.items||[]),...items.map(x=>({id:x.id,created_at:now}))].slice(-1000);saveJson(HISTORY,history);
  saveJson(REVIEW_FILE,{generated_at:now,source_description:'Best-effort multi-region Google Trends RSS + real community questions; editorial review only',regions:TRENDS_REGIONS,trend_topic_count:trends.length,review_items:review,automatic_publication_eligible:false});
  sitemapAdd(items.map(x=>x.source_url.split('?')[0]));
- console.log(`Generated ${items.length} public site Q&A pages and ${archived.length} public editorial timeline entries; no social API called.`);
+ console.log(`Generated ${items.length} verified public site Q&A pages (target ${TARGET}, minimum ${MIN_PUBLISH}; ${items.length<TARGET?'partial':'full'} batch) and ${archived.length} public editorial timeline entries; no X or xAI API called.`);
 }
 main().catch(e=>{console.error('COSMOS OPENAI SITE QA FAILURE:',e.message);process.exitCode=1});
