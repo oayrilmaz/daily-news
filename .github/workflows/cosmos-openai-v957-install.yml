@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Validate first; apply installs; rollback restores prior code (site archive stays published)"
+        description: "Validate, apply, or rollback (rollback needs original workflow backups; manual workflow restoration may be required)"
         required: true
         default: validate
         type: choice
@@ -50,14 +50,20 @@ jobs:
         run: |
           git config user.name github-actions
           git config user.email github-actions@users.noreply.github.com
+          # Two workflow YAML files were uploaded manually by the repository owner.
+          # The Actions token lacks permission to modify workflow files. Stage
+          # source files only, and do not require an optional backup directory.
           git add -A -- \
             cosmos-next.html \
             scripts/social_autopublish.mjs \
             scripts/cosmos_openai_site_qa_v957.mjs \
-            scripts/cosmos_site_qa_cards_v957.py \
+            scripts/cosmos_site_qa_cards_v957.py
+          if ! git diff --quiet -- \
             .github/workflows/social-queue-builder.yml \
-            .github/workflows/social-autopublish.yml \
-            .github/cosmos-v957-backup/
+            .github/workflows/social-autopublish.yml; then
+            echo '::error::Workflow files changed locally. Commit their v9.5.7 versions manually through GitHub before running apply.'
+            exit 1
+          fi
           if git diff --cached --quiet; then
             echo 'No source changes to commit.'
             exit 0
