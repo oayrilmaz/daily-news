@@ -2279,7 +2279,7 @@ REQUIREMENTS:
 
 async function generateBrief(client, dateOnly, now) {
   const response = await client.responses.create({
-    model: optEnv("OPENAI_MODEL", "gpt-5-mini"),
+    model: optEnv("OPENAI_MODEL", "gpt-6.1-terra"),
     input: [
       { role: "system", content: buildSystemPrompt() },
       { role: "user", content: buildUserPrompt(dateOnly, now) }

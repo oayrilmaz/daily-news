@@ -863,7 +863,7 @@ ${v.transcript || "[none]"}
 `.trim();
 
   const resp = await openai.responses.create({
-    model: optEnv("OPENAI_MODEL", "gpt-5-mini"),
+    model: optEnv("OPENAI_MODEL", "gpt-6.1-terra"),
     input: [
       { role: "system", content: system },
       { role: "user", content: user }
@@ -924,7 +924,7 @@ Return JSON with exact keys:
 `.trim();
 
   const resp = await openai.responses.create({
-    model: optEnv("OPENAI_MODEL", "gpt-5-mini"),
+    model: optEnv("OPENAI_MODEL", "gpt-6.1-terra"),
     input: [
       { role: "system", content: system },
       { role: "user", content: user }
