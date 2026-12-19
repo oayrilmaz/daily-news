@@ -1,5 +1,5 @@
 <!doctype html>
-<html data-ptd-surface="app" lang="en">
+<html data-ptd-surface="app" data-ptd-account-shell="tools" lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
@@ -3896,9 +3896,22 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
 <link id="ptd-theme" rel="stylesheet" href="/assets/ptd-legacy.css?v=1">
 <script defer src="/assets/ptd-legacy.js?v=1"></script>
 <script defer src="/assets/ptd-public.js?v=1"></script>
+<link rel="stylesheet" href="/assets/ptd-account.css?v=1">
+<script>/* Preserve explicit legacy deep links, not the default camera/Metro entry. */
+(()=>{const q=new URLSearchParams(location.search);if(["invite","notice","moment","inbox","public_moment","ask","from"].some(k=>q.has(k)))document.documentElement.dataset.ptdAccountShell="deep";})();</script>
 </head>
 <body>
 <div class="app" id="app">
+  <section id="ptdAccountLanding" hidden aria-label="PTD Today account tools">
+    <header class="ptd-sitebar"><div class="ptd-brand-group"><a class="ptd-brand" href="/">PTD TODAY</a><span class="ptd-company">A PASSKOD, LLC platform</span></div><a class="ptd-headlink" href="/">‹ Timeline</a></header>
+    <main class="ptd-account-tools"><h1>COSMOS</h1><p id="ptdAccountWelcome">Your account</p>
+      <button type="button" class="ptd-btn primary" id="ptdOpenAsk">Ask COSMOS</button>
+      <button type="button" class="ptd-btn" id="ptdOpenProfile">Account &amp; profile</button>
+      <button type="button" class="ptd-btn" id="ptdOpenInbox">Notifications</button>
+      <button type="button" class="ptd-btn" id="ptdOpenArchive">My posts</button>
+      <a class="ptd-btn" href="/">Return to news timeline</a>
+    </main>
+  </section>
   <div class="camera">
     <video id="cameraVideo" autoplay muted playsinline hidden></video>
     <div class="camera-fallback" id="cameraFallback">Reality stays visible here. Camera access is requested only when you choose to use it.</div>
@@ -3970,8 +3983,8 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
   <section class="auth" id="auth">
     <div class="auth-card">
       <div class="auth-orb"></div>
-      <h1>COSMOS</h1>
-      <h2>Look deeper.</h2>
+      <h1>PTD TODAY</h1>
+      <h2>Sign in to COSMOS</h2>
       <p class="cosmos-membership-intro">One account, one timeline. Join COSMOS to save moments, connect with people, explore public intelligence and build your professional universe.</p>
       <div class="email-auth-tabs" role="group" aria-label="Cosmos sign-in options">
         <button type="button" id="authModeLogin" class="selected" aria-pressed="true">Sign in</button>
@@ -4010,6 +4023,30 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
   const qs = new URLSearchParams(location.search);
   // Never allow an invitation URL to change the API host and steal session tokens.
   const API = DEFAULT_API;
+  // PTD Today: preserve the existing auth and legal gates, but use the public
+  // news timeline as the default destination. Explicit account tools and old
+  // invitation/notification/moment links retain their existing handlers.
+  const ptdTool = qs.get('ptd') || 'signin';
+  const ptdDeepLink = document.documentElement.dataset.ptdAccountShell === 'deep';
+  let ptdToolOpened = false;
+  async function ptdReturnAfterAuth(){
+    if(ptdDeepLink || ptdTool==='account' || ptdTool==='ask')return false;
+    // An installed app can recover a notification even without a query string.
+    await recoverTappedNotification();
+    if(pendingNoticeId){document.documentElement.dataset.ptdAccountShell='deep';return false;}
+    await renewSessionIfDue();
+    if(!token)return true;
+    location.replace('/');return true;
+  }
+  function ptdOpenRequestedTool(){
+    if(ptdDeepLink || !token || !me || usernameRequired || !auth.hidden)return;
+    $('ptdAccountLanding').hidden=false;
+    $('ptdAccountWelcome').textContent=me.username?'@'+me.username:'Your account';
+    if(ptdToolOpened)return;
+    ptdToolOpened=true;
+    if(ptdTool==='account')accountButton.click();
+    if(ptdTool==='ask')showUnifiedAskComposer();
+  }
   localStorage.removeItem("cosmos_life_api");
   const TOKEN_KEY = "cosmos_life_token_v1";
   const UNIVERSE_KEY='ptdtoday_cosmos_selected_universe_v1';
@@ -4217,6 +4254,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
   function openSheet(html){clearSelectedVideoPreview();disposePlaceMap();stopVideoCapture();stopPhotoCapture();$('metroPopover')?.remove();weekMetroPopId=null;sheetBackdrop.classList.remove('future-backdrop','cosmos-neutral-reader-backdrop');sheet.classList.remove('metro-expanded','liquid-compose-menu','liquid-compact-step','future-date-sheet','cosmos-creative-sheet','cosmos-story-active','connection-metro-sheet','cosmos-capture-fullscreen','cosmos-video-pick-review','business-modal');
     sheet.innerHTML=`<div class="sheet-quickbar"><strong>COSMOS</strong><button type="button" id="sheetBackCamera">◯ Back to camera</button></div><div class="sheet-inner"><div class="handle"></div>${html}</div>`;
     sheet.hidden=false;sheetBackdrop.hidden=false;
+    $("sheetBackCamera").textContent="‹ Timeline";
     $("sheetBackCamera").onclick=returnToCamera;
     if(currentUniverse==='business' && businessDraft){
       const back=$("sheetBackCamera");
@@ -4263,7 +4301,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     };
   }
   function closePanel(){panel.hidden=true;panel.innerHTML="";document.querySelectorAll('[data-space]').forEach(b=>b.classList.toggle('active',b.dataset.space==='here'));updateCameraEscape();}
-  function returnToCamera(){if(usernameRequired){toastMsg('Choose your unique @username to continue.');return;}closeSheet();closePanel();goNow();}
+  function returnToCamera(){if(usernameRequired){toastMsg('Choose your unique @username to continue.');return;}location.assign('/');}
   $("cameraEscape").addEventListener("click",returnToCamera);
 
   async function api(path, options={}){
@@ -4452,9 +4490,10 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
         me=await api('/api/me/username',{method:'POST',body:JSON.stringify({username})});
         usernameRequired=false;closeSheet();accountButton.textContent=me.display_name||'@'+me.username;
         toastMsg('Welcome, @'+me.username+'!');
+        if(await ptdReturnAfterAuth())return;
         // v3.6a.9: no automatic camera access when a user finishes username setup.
         renderJourney();refreshFriendsSummary();refreshNoticeBadge();
-        maybeOpenCosmosAskDeepLink();scheduleUniverseEntry();
+        maybeOpenCosmosAskDeepLink();scheduleUniverseEntry();ptdOpenRequestedTool();
         if(FAMILY_INVITE_CODE)setTimeout(showFamilyInvitation,180);
         else if(pendingNoticeId)setTimeout(openNotificationMomentFromLink,220);
         else if(ARRIVED_FROM_X)setTimeout(offerXToMetroSave,650);
@@ -4530,6 +4569,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
       auth.hidden=true;showAuthError('');
       accountButton.textContent=me.display_name|| (me.username?'@'+me.username:'You');
       if(!me.username){showRequiredUsername();return;}
+      if(await ptdReturnAfterAuth())return;
       refreshNoticeBadge();
       if(pendingNoticeId&&!FAMILY_INVITE_CODE)setTimeout(openNotificationMomentFromLink,220);
       else if(pendingSharedMoment&&!FAMILY_INVITE_CODE)setTimeout(openSharedMomentFromLink,360);
@@ -4544,7 +4584,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
       // Update the existing service worker for already-installed iPhone Home Screen apps.
       navigator.serviceWorker?.getRegistration('/cosmos-next.html').then(r=>r?.update()).catch(()=>{});
       setTimeout(recoverTappedNotification,320);
-      scheduleUniverseEntry();
+      scheduleUniverseEntry();ptdOpenRequestedTool();
       if(FAMILY_INVITE_CODE)setTimeout(showFamilyInvitation,180);
     }catch(e){
       if(e.status===401 || e.status===403){
@@ -4562,6 +4602,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     if(await cosmos953LegalStatusNeeded())return;
     auth.hidden=true;accountButton.textContent=me.display_name||(me.username?'@'+me.username:'You');
     if(!me.username){showRequiredUsername();return;}
+    if(await ptdReturnAfterAuth())return;
     // v3.6a.9: sign-in shows a camera-off Metro until the person taps camera.
     refreshNoticeBadge();
     refreshFriendsSummary();renderJourney();maybeOpenCosmosAskDeepLink();
@@ -4571,7 +4612,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     else if(OPEN_INBOX_FROM_LINK)setTimeout(showCosmosNotifications,550);
     else if(ARRIVED_FROM_X)setTimeout(offerXToMetroSave,600);
     setTimeout(recoverTappedNotification,350);
-    scheduleUniverseEntry();
+    scheduleUniverseEntry();ptdOpenRequestedTool();
   }
   $('authModeLogin').addEventListener('click',()=>setEmailAuthMode('login'));
   $('authModeRegister').addEventListener('click',()=>setEmailAuthMode('register'));
@@ -4589,7 +4630,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     sendCodesButton.disabled=true;sendCodesButton.textContent='Please wait…';
     try{
       if(authMode==='login'){
-        const r=await api('/api/auth/email/login',{method:'POST',body:JSON.stringify({email,password})});completeEmailSignIn(r);return;
+        const r=await api('/api/auth/email/login',{method:'POST',body:JSON.stringify({email,password})});await completeEmailSignIn(r);return;
       }
       const url=authMode==='register'?'/api/auth/email/register/start':'/api/auth/email/reset/start';
       const body=authMode==='register'?{email,password,username,age_13_or_older:true,terms_accepted:$('authTermsConfirm').checked,privacy_acknowledged:true,terms_version:'2026-11-13.1',privacy_version:'2026-11-13.1',invite_code:FAMILY_INVITE_CODE}:{email};
@@ -4614,7 +4655,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
         setEmailAuthMode('login');authPasswordInput.value='';showAuthError('');toastMsg('Password updated. Sign in now.',4500);return;
       }
       const r=await api('/api/auth/email/register/verify',{method:'POST',body:JSON.stringify({challenge_id:authChallengeId,email_code})});
-      completeEmailSignIn(r);
+      await completeEmailSignIn(r);
     }catch(e){showAuthError(e.message);}finally{verifyCodesButton.disabled=false;verifyCodesButton.textContent=authMode==='reset'?'Reset password':'Verify email & enter Cosmos';}
   });
   restartAuthButton.addEventListener('click',()=>{authChallengeId='';emailCodeInput.value='';setEmailAuthMode('login');});
@@ -5056,6 +5097,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
       catch(e){retry.disabled=false;retry.textContent='Try opening again';toastMsg(e.message||'Unable to open saved discovery.',6000);}
     };
     $('cosmosV92BackMetro').onclick=()=>{
+      if(!ptdDeepLink){location.assign('/');return;}
       closeSheet();weekMetroCacheKey='';
       try{setMetroDay(new Date(),'day');renderJourney();}catch(e){console.warn('COSMOS Metro:',e);}
     };
@@ -5077,7 +5119,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
       <div class="cosmos-ask-privacy">◯ Private by default. This discovery is only accessible to your account and is not published to Connections or Public. You can delete it from Metro.</div>
       <div class="actions"><button type="button" id="unifiedAskBack">Back</button>
       <button type="button" class="primary" id="unifiedAskSend">Explore & save privately</button></div>`);
-    $('unifiedAskBack').onclick=()=>camera&&lastLookResult?showLookResult(lastLookResult):showContentStep();
+    $('unifiedAskBack').onclick=()=>ptdTool==='ask'&&!ptdDeepLink?location.assign('/'):camera&&lastLookResult?showLookResult(lastLookResult):showContentStep();
     // COSMOS ASK RESULT DELIVERY v9.2: keep the composer until the result is
     // visible; never mistake a saved moment for a successfully opened one.
     const askStatus=document.createElement('div');
@@ -9098,7 +9140,7 @@ async function uploadFile(file){
       finally{btn.disabled=false;btn.textContent='Change @username';}
     };
     $("saveName").onclick=async()=>{try{me=await api("/api/me",{method:"PATCH",body:JSON.stringify({display_name:$("displayName").value.trim()})});accountButton.textContent=me.display_name||(me.username?'@'+me.username:'You');closeSheet();toastMsg("Saved.");}catch(e){toastMsg(e.message);}};
-    $("logout").onclick=async()=>{await turnOffCosmosPush().catch(()=>{});localStorage.removeItem(TOKEN_KEY);localStorage.removeItem(SESSION_RENEW_KEY);location.reload();};
+    $("logout").onclick=async()=>{await turnOffCosmosPush().catch(()=>{});localStorage.removeItem(TOKEN_KEY);localStorage.removeItem(SESSION_RENEW_KEY);location.replace("/");};
   });
 
 
@@ -10586,6 +10628,10 @@ window.cosmosOneTouchBridgeV9563 = {
     box.scrollIntoView({block:'start',behavior:'smooth'});
   }
 
+  $('ptdOpenAsk').onclick=()=>showUnifiedAskComposer();
+  $('ptdOpenProfile').onclick=()=>accountButton.click();
+  $('ptdOpenInbox').onclick=()=>showCosmosNotifications();
+  $('ptdOpenArchive').onclick=()=>showSpace('mine');
   bootstrap();
 })();
 </script>
