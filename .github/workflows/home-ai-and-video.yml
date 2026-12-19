@@ -284,8 +284,16 @@ jobs:
               for country in countries:
                   grouped.setdefault(country, []).append(signal)
 
-          # Remove old generated country pages so deleted countries/signals do not
-          # leave stale share pages behind.
+          # Keep established country URLs usable as entries roll off the map.
+          # Regenerate their previews without carrying forward old headlines.
+          existing = {p.stem for p in OUT.glob("*.html")} - {"global"}
+          inactive = existing - {slugify(c) for c in grouped}
+          for country in COUNTRY_REGION:
+              slug = slugify(country)
+              if slug in inactive:
+                  grouped[country] = []
+                  inactive.remove(slug)
+
           for old_page in OUT.glob("*.html"):
               old_page.unlink()
 
@@ -334,10 +342,12 @@ jobs:
                       f"{'' if count == 1 else 's'} for {country}: "
                       + " • ".join(headlines)
                   )
+              elif items:
+                  description = truncate(f"Open current power intelligence for {country} on PTD Today.")
               else:
                   description = truncate(
-                      f"Explore today's power-grid, substation, data-center, "
-                      f"renewable and infrastructure intelligence associated with {country}."
+                      f"No current map entries name {country}. "
+                      "Open the PTD Today map to explore other locations."
                   )
 
               # Use the default PTD Today OG image for now.
@@ -417,7 +427,7 @@ jobs:
           print(f"Generated {generated} country map-share page(s) in {OUT}/")
 
           if generated == 0:
-              print("WARNING: No valid country share pages were generated.")
+              print("No country pages to generate. The global map is built in the next step.")
           PY
 
       # ----------------------------------------------------------------------
@@ -908,7 +918,7 @@ jobs:
           test -d summary-share
           test -d outlook-share/7-day
           test -d outlook-share/30-day
-          test -f map-share/global.html
+          test -s map-share/global.html
 
           MAP_SHARE_COUNT="$(find map-share -maxdepth 1 -type f -name '*.html' | wc -l)"
           SUMMARY_SHARE_COUNT="$(find summary-share -maxdepth 1 -type f -name '*.html' | wc -l)"
@@ -920,10 +930,34 @@ jobs:
           echo "7-day outlook share pages: ${OUTLOOK_7_COUNT}"
           echo "30-day outlook share pages: ${OUTLOOK_30_COUNT}"
 
-          if [ "${MAP_SHARE_COUNT}" -lt 2 ]; then
-            echo "ERROR: Expected global + country map-share HTML pages."
-            exit 1
-          fi
+          # A valid global or regional scenario may have no country attribution.
+          # A page left over from a prior day cannot satisfy a missing current page.
+          python3 - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          data = json.loads(Path("briefs/map-signals.json").read_text(encoding="utf-8"))
+          signals = data.get("signals")
+          if not isinstance(signals, list) or not signals or data.get("signal_count") != len(signals):
+              raise SystemExit("ERROR: Missing, empty or inconsistent map signals.")
+
+          countries = set()
+          for row in signals:
+              names = row.get("countries") if isinstance(row, dict) else None
+              if not isinstance(names, list) or any(not isinstance(c, str) or not c.strip() for c in names):
+                  raise SystemExit("ERROR: Invalid map signal countries.")
+              countries.update(names)
+          if data.get("country_count") != len(countries):
+              raise SystemExit("ERROR: Country count does not match the map signals.")
+
+          for name in sorted(countries):
+              slug = re.sub(r"[^a-z0-9]+", "-", name.replace("Türkiye", "Turkey").lower()).strip("-")
+              page = Path("map-share") / f"{slug}.html"
+              if not slug or slug == "global" or not page.is_file() or not page.stat().st_size:
+                  raise SystemExit(f"ERROR: Missing or empty country map page for {name}.")
+          print(f"Verified the global map and {len(countries)} current country assignments.")
+          PY
 
           if [ "${SUMMARY_SHARE_COUNT}" -lt 1 ]; then
             echo "ERROR: No summary-share HTML page was generated."
