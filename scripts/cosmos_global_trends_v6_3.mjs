@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { relatedVideo } from './ptd_youtube.mjs';
 import {isIP} from 'node:net';
 
 const ROOT = process.cwd();
@@ -19,7 +20,6 @@ const ORIGIN = (process.env.SITE_ORIGIN || 'https://ptdtoday.com').replace(/\/+$
 const SERP = (process.env.SERPAPI_API_KEY || '').trim();
 const OPENAI = (process.env.OPENAI_API_KEY || '').trim();
 const XAI = (process.env.XAI_API_KEY || '').trim();
-const YOUTUBE = (process.env.YOUTUBE_API_KEY || '').trim();
 const OPENAI_MODEL = process.env.COSMOS_QA_OPENAI_MODEL || 'gpt-4.1-mini';
 const GROK_MODEL = process.env.COSMOS_QA_GROK_MODEL || 'grok-4.3';
 const TARGET = Math.max(5, Math.min(10, Number(process.env.COSMOS_QA_DAILY_COUNT || 7) || 7));
@@ -33,7 +33,6 @@ const HISTORY = 'data/cosmos-global-questions-history.json';
 const MANIFEST = 'data/cosmos-global-questions-latest.json';
 const DIAGNOSTICS = 'data/cosmos-global-questions-diagnostics.json';
 const BLOCK = /\b(suicid|self.harm|treatment|diagnos|dosage|weight.loss|election|voting|war crimes|assault|terror|bomb|shooting|gambling|porn|sexual)\b/i;
-const VIDEO_ID = /^[a-zA-Z0-9_-]{11}$/;
 const SAFE_LINK = /^(?!.*(?:127\.0\.0\.1|localhost|192\.168\.))[a-z0-9.-]+$/i;
 const STOP = new Set(['why','how','what','when','where','who','which','are','the','and','with','that','this','will','could','does','can','new','news','today','live','2026','2025','latest','updated','there','about','from','have','your','more','than','many','even','best','top']);
 
@@ -404,18 +403,8 @@ async function grok(draft){
  return text.length>=20?text.slice(0,500):null;
 }
 async function video(draft,used){
- if(!YOUTUBE)return null;
- const u=new URL('https://www.googleapis.com/youtube/v3/search');
- for(const [k,v] of Object.entries({key:YOUTUBE,part:'snippet',type:'video',videoEmbeddable:'true',maxResults:'8',safeSearch:'strict',q:draft.answer.video_search||draft.question,relevanceLanguage:'en'}))u.searchParams.set(k,v);
- const data=await json(u.href),candidates=(data.items||[]).map(x=>({id:x.id?.videoId,title:compact(x.snippet?.title),channel:compact(x.snippet?.channelTitle)})).filter(x=>VIDEO_ID.test(x.id));
- if(!candidates.length)return null;
- const v=new URL('https://www.googleapis.com/youtube/v3/videos');
- for(const [k,val] of Object.entries({key:YOUTUBE,part:'status',id:candidates.map(x=>x.id).join(',')}))v.searchParams.set(k,val);
- const vr=await json(v.href),valid=new Map((vr.items||[]).map(x=>[x.id,x]));
- const matches=candidates.map(x=>({...x,match:Math.max(overlap(draft.question,x.title),overlap(draft.answer.video_search,x.title))}))
-  .filter(x=>!used.has(x.id)&&valid.get(x.id)?.status?.privacyStatus==='public'&&valid.get(x.id)?.status?.embeddable===true&&x.match>=0.55).sort((a,b)=>b.match-a.match);
- if(!matches.length)return null;
- const x=matches[0];return {title:x.title,channel:x.channel,video_id:x.id,url:`https://www.youtube.com/watch?v=${x.id}`,match_score:+x.match.toFixed(2),checked_at:NOW};
+ const terms=draft.answer.video_search || draft.question;
+ return relatedVideo(terms, title => Math.max(overlap(draft.question,title),overlap(terms,title)), .55, used);
 }
 function xText(draft){
  const target=`${draft.canonical_url}?utm_source=x&utm_medium=organic&utm_campaign=cosmos_editorial_review_v7`;

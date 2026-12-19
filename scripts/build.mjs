@@ -13,6 +13,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
+import { recentVideos, approvalFields, CHANNEL_IDS } from "./ptd_youtube.mjs";
 
 // ---------- Paths ----------
 const __filename = fileURLToPath(import.meta.url);
@@ -52,12 +53,6 @@ const CONCURRENCY        = Number(process.env.CONCURRENCY || 6);
 const YT_MAX_PER_CHANNEL = Number(process.env.YT_MAX_PER_CHANNEL || 8);
 const ENRICH_MAX         = Number(process.env.MAX_ENRICH || 50);
 
-// Optional proxies (RSS fallback on GH runners)
-const PROXIES = (process.env.PROXIES?.split(",").map(s=>s.trim()).filter(Boolean)) || [
-  "https://r.jina.ai/http://{URL}",
-  "https://r.jina.ai/https://{URL}"
-];
-
 // ---------- Publisher RSS feeds ----------
 const DEFAULT_FEEDS = [
   "https://www.utilitydive.com/feeds/news/",
@@ -70,40 +65,6 @@ const DEFAULT_FEEDS = [
 ];
 const FEEDS = (process.env.FEEDS?.split(",").map(s=>s.trim()).filter(Boolean)) || DEFAULT_FEEDS;
 
-// ---------- YouTube channels ----------
-const YT = {
-  SIEMENS:   "UC0jLzOK3mWr4YcUuG3KzZmw",
-  HITACHI:   "UC4l7cLFsPzQYdMwvZRVqNag",
-  ABB:       "UCJ2Kx0pPZzJyaRlwviCJPdA",
-  SCHNEIDER: "UCvB8R7oZJxge5tR3MUpxYfw",
-
-  BLOOMBERG: "UCUMZ7gohGI9HcU9VNsr2FJQ",
-  CNBC:      "UCvJJ_dzjViJCoLf5uKUTwoA",
-  CNBC_ALT:  "UCrp_UI8XtuYfpiqluWLD7Lw",
-  WSJ:       "UCW6-BQWFA70DyycZ57JKias",
-  REUTERS:   "UChqUTb7kYRX8-EiaN3XFrSQ",
-  BBC:       "UC16niRr50-MSBwiO3YDb3RA"
-};
-
-const YT_CHANNELS = (process.env.YT_CHANNELS?.split(",").map(s=>s.trim()).filter(Boolean)) ||
-  Object.values(YT);
-
-// Channel policies
-const CHANNEL_POLICIES = {
-  [YT.SIEMENS]:   { soft:false, requireCore:false },
-  [YT.HITACHI]:   { soft:false, requireCore:false },
-  [YT.ABB]:       { soft:false, requireCore:false },
-  [YT.SCHNEIDER]: { soft:false, requireCore:false },
-
-  [YT.BLOOMBERG]: { soft:true,  requireCore:true },
-  [YT.CNBC]:      { soft:true,  requireCore:true },
-  [YT.CNBC_ALT]:  { soft:true,  requireCore:true },
-  [YT.WSJ]:       { soft:false, requireCore:true },
-  [YT.REUTERS]:   { soft:false, requireCore:true },
-  [YT.BBC]:       { soft:false, requireCore:true }
-};
-
-// ====================================================================
 // TOPIC FILTERS
 // ====================================================================
 
@@ -221,14 +182,8 @@ function toSitePath(absPath){
 }
 
 // ====================================================================
-// NETWORK + PARSERS (with proxy fallback)
+// NETWORK + PARSERS
 // ====================================================================
-
-function buildProxyUrl(proxyPattern, url){
-  if (!proxyPattern.includes("{URL}")) return proxyPattern + encodeURIComponent(url);
-  const raw = url.replace(/^https?:\/\//, "");
-  return proxyPattern.replace("{URL}", raw);
-}
 
 async function fetchText(url, headers = {}, retries = 3){
   const h = {
@@ -248,15 +203,12 @@ async function fetchText(url, headers = {}, retries = 3){
   }
 }
 
-async function fetchTextWithProxies(url, headers = {}, retries = 2){
-  try { return await fetchText(url, headers, retries); }
-  catch (e) {
-    for (const p of PROXIES){
-      try { return await fetchText(buildProxyUrl(p,url), headers, 1); }
-      catch {}
-    }
-    throw e;
-  }
+function articleUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return ['http:', 'https:'].includes(u.protocol) &&
+      !/(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|youtubeeducation\.com)\.?$/i.test(u.hostname);
+  } catch { return false; }
 }
 
 function parseRSS(xml){
@@ -272,42 +224,9 @@ function parseRSS(xml){
       image:img,
       type:"article"
     };
-  }).filter(x=>x.title && x.url);
+  }).filter(x=>x.title && articleUrl(x.url));
 }
 
-function parseYouTubeRSS(xml){
-  const entries=xml.match(/<entry[\s\S]*?<\/entry>/gi)||[];
-  return entries.map(e=>{
-    const title = clean((e.match(/<title>([\s\S]*?)<\/title>/i)||[])[1]||"");
-    const id    = (e.match(/<yt:videoId>([\s\S]*?)<\/yt:videoId>/i)||[])[1]||"";
-    const pub   = safeISO((e.match(/<published>([\s\S]*?)<\/published>/i)||[])[1]);
-    const ch    = clean((e.match(/<name>([\s\S]*?)<\/name>/i)||[])[1]||"");
-    const desc  = clean(
-      (e.match(/<media:description[^>]*>([\s\S]*?)<\/media:description>/i)||[])[1] ||
-      (e.match(/<content[^>]*>([\s\S]*?)<\/content>/i)||[])[1] || ""
-    );
-    return {
-      title, description: desc,
-      url:`https://www.youtube.com/watch?v=${id}`,
-      published:pub,
-      image:`https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
-      type:"video",
-      videoId:id,
-      publisher:ch
-    };
-  }).filter(x=>x.title && x.url);
-}
-
-function youTubeFeedUrlsForChannelId(channelId){
-  const feeds = [`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`];
-  if (channelId.startsWith("UC")) {
-    const playlistId = "UU" + channelId.slice(2);
-    feeds.push(`https://www.youtube.com/feeds/videos.xml?playlist_id=${playlistId}`);
-  }
-  return feeds;
-}
-
-// ====================================================================
 // IMAGE ENRICHMENT (articles)
 // ====================================================================
 
@@ -556,47 +475,25 @@ async function build(){
     }catch(e){ console.warn(`  ⚠ ${f}: ${e.message}`); }
   }
 
-  // 2) YouTube (7-day window, policy filtering, proxy + playlist fallback)
-  console.log("🔹 YouTube (past", YT_HOURS/24, "days):");
-  for(const ch of YT_CHANNELS){
-    const feeds = youTubeFeedUrlsForChannelId(ch);
-    const policy = CHANNEL_POLICIES[ch] || { soft:false, requireCore:false };
-    let all = [];
-
-    for (const feedUrl of feeds){
-      try{
-        const { txt } = await fetchTextWithProxies(feedUrl, { "accept-language":"en-US,en;q=0.8" }, 3);
-        const got = parseYouTubeRSS(txt);
-        all.push(...got);
-        await sleep(120);
-      }catch(e){
-        console.warn(`  ⚠ YT feed ${feedUrl}: ${e.message}`);
-      }
+  // 2) Only videos approved by the same policy used by the Media generator.
+  let prior = [];
+  try {
+    prior = JSON.parse(await fs.readFile(WEEK_PATH,"utf8")).items
+      .filter(x => x.type === "video").map(x => x.videoId);
+  } catch { /* First build. */ }
+  const verified = await recentVideos(YT_HOURS,prior);
+  for (const channel of CHANNEL_IDS) {
+    const all = verified.filter(v => v.channel_id === channel);
+    const selected = all.filter(v => passesYouTubePolicy(
+      (v.title + " " + v.description.split(/https?:\/\//i)[0].slice(0,650)).toLowerCase(),
+      {soft:v.group === "business", requireCore:v.group !== "energy"}
+    )).slice(0,YT_MAX_PER_CHANNEL);
+    // Store only selected IDs and aggregate counts in the public diagnostic.
+    ytDebug.push({channel,count:all.length,selected:selected.map(v=>v.id)});
+    for (const v of selected) {
+      items.push({type:"video",videoId:v.id,url:v.url,title:v.title,publisher:v.channel,
+        published:v.published_at,...approvalFields(v)});
     }
-
-    // de-dupe by videoId
-    const seen = new Set();
-    all = all.filter(v => (v.videoId && !seen.has(v.videoId) && seen.add(v.videoId)));
-
-    // time filter + newest first
-    all = all
-      .filter(v => (Date.now() - new Date(v.published).getTime()) <= YT_HOURS*3600*1000)
-      .sort((a,b)=> new Date(b.published) - new Date(a.published));
-
-    ytDebug.push({ channel: ch, feeds, count: all.length, sample: all.slice(0,5) });
-
-    const kept=[];
-    for (const v of all){
-      const blob = `${v.title} ${v.description}`.toLowerCase();
-      if (passesYouTubePolicy(blob, policy)) {
-        kept.push(v);
-        if (kept.length >= YT_MAX_PER_CHANNEL) break;
-      }
-    }
-
-    items.push(...kept);
-    console.log(`  ✓ ${ch} kept ${kept.length} / ${all.length} (soft=${policy.soft}, core=${policy.requireCore})`);
-    await sleep(150);
   }
 
   // Normalize
@@ -609,7 +506,8 @@ async function build(){
     score: scoreItem(x.url, x.published),
     image: x.image || "",
     type: "video",
-    videoId: x.videoId || ""
+    videoId: x.videoId,
+    ...approvalFields(x)
   } : {
     title: x.title,
     url: x.url,
@@ -653,7 +551,8 @@ async function build(){
     await fs.writeFile(path.join(dir, "index.html"), staticSharePage(it));
     shortMap[id] = {
       url: it.url, title: it.title, image: it.image, publisher: it.publisher,
-      category: it.category, published: it.published, type: it.type, videoId: it.videoId || ""
+      category: it.category, published: it.published, type: it.type, videoId: it.videoId || "",
+      ...(it.type === "video" ? approvalFields(it) : {})
     };
   }
 
