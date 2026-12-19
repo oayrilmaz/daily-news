@@ -34,14 +34,14 @@ body{margin:0}
 .ptd-filter-status{font-size:12px;text-align:center;color:#999;min-height:18px;margin:0 12px 8px}
 .ptd-filter-status:empty{min-height:0;margin:0}
 .ptd-rail{position:relative;max-width:800px;margin:0 auto;padding:0 16px 44px;min-height:calc(100dvh - 230px)}
-.ptd-rail:before{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:#454545;transform:translateX(-50%)}
+.ptd-rail::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:#454545;transform:translateX(-50%)}
 .ptd-day{position:relative;padding:13px 0 22px}
 .ptd-day-label{text-align:center;position:relative;z-index:1;width:max-content;max-width:90%;margin:0 auto 17px;background:#000;padding:8px 13px;color:#aaa;letter-spacing:1px;font-size:12px;font-weight:400}
 .ptd-day:first-child .ptd-day-label{padding-top:6px}
 .ptd-row{display:grid;grid-template-columns:minmax(0,1fr) 80px minmax(0,1fr);align-items:center;min-height:80px;position:relative;margin:2px 0}
 .ptd-row:after{content:"";width:24px;height:1px;background:#777;position:absolute;top:50%;left:calc(50% - 24px);pointer-events:none}
 .ptd-row.right:after{left:50%}
-.ptd-node{height:5px;width:5px;border:1px solid #ff6b00;background:#000;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;pointer-events:none}
+
 .ptd-headline{text-decoration:none;display:flex;flex-direction:column;align-items:flex-end;text-align:right;padding:11px 2px;gap:6px;grid-column:1;min-width:0;position:relative;z-index:1;line-height:1.38}
 .ptd-row.right .ptd-headline{grid-column:3;align-items:flex-start;text-align:left}
 .ptd-headline strong{font-size:clamp(14px,1.65vw,18px);font-weight:430;overflow-wrap:anywhere}
@@ -92,3 +92,44 @@ body{margin:0}
 .ptd-day-control p{margin:6px 0 0}
 .ptd-day-label{margin-bottom:8px}
 .ptd-top-shell .ptd-datebar{padding-top:14px;padding-bottom:10px}
+
+/* The three filters work directly on the timeline, with no account required. */
+.ptd-places{margin:0 auto;display:flex;align-items:center;justify-content:center;gap:clamp(12px,2.2vw,28px);padding:10px 14px 0;max-width:880px}
+.ptd-places button{position:relative;min-width:0;background:transparent;border:none;padding:10px 16px 10px 1px;color:#c0c0c0;font-size:13px;line-height:1.35;min-height:44px;overflow-wrap:anywhere}
+.ptd-places [data-filter]::after{content:"";display:block;position:absolute;right:3px;top:calc(50% - 4px);width:5px;height:5px;border:solid currentColor;border-width:0 1px 1px 0;transform:rotate(45deg)}
+.ptd-places #region,.ptd-places .chosen,.ptd-places button:hover{color:var(--ptd-orange)}
+.ptd-places #region{text-transform:uppercase;letter-spacing:1.25px;font-weight:500}
+.ptd-places #clearAll{font-size:22px;line-height:1;padding:0;width:32px;flex-shrink:0}
+.ptd-home .ptd-top-shell .ptd-datebar{padding-top:4px;padding-bottom:5px}
+.ptd-home .ptd-filter-strip{gap:clamp(9px,2vw,24px);padding-bottom:5px}
+.ptd-filter-strip button{min-height:38px;letter-spacing:.4px}
+.ptd-home .ptd-filter-status{overflow-wrap:anywhere;max-height:3.7em;overflow:auto}
+.ptd-home .ptd-empty .ptd-plain{display:block;margin:5px auto 0;color:#ff9145}
+.ptd-home .ptd-headline small{font-size:11px;color:#aaa}
+.ptd-home .ptd-kind{color:#ea9557}
+.ptd-home .ptd-day-label{width:100%;padding:8px 0}
+.ptd-home .ptd-rail{min-height:calc(100dvh - 204px)}
+.ptd-home #picker{width:min(92vw,415px);overscroll-behavior:contain;scrollbar-color:#4b4b4b #111;scrollbar-width:thin}
+.ptd-picker-head{position:sticky;inset-block-start:0;padding:18px 21px 10px;background:#101010;z-index:1;border-bottom:1px solid #282828}
+.ptd-picker-head .ptd-dialog-top{margin:0}
+#findCountry{display:block;margin:12px 0 4px;width:100%;height:42px;background:#1d1d1d;color:#fff;border:1px solid #454545;border-radius:10px;padding:7px 12px;font-size:16px}
+.ptd-choices{padding:6px 12px 14px}
+.ptd-choices button{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;padding:11px 10px;border-radius:9px;font-size:15px;line-height:1.3;min-height:46px;border:none;background:transparent;color:#eee}
+.ptd-choices button:hover,.ptd-choices button:focus-visible{background:#202020}
+.ptd-choices small{font-size:12px;color:#aaa;font-variant-numeric:tabular-nums}
+.ptd-choices button[aria-pressed=true],.ptd-choices button[aria-pressed=true] small{color:#ff8735}
+.ptd-choices p{margin:12px 10px;font-size:13px;color:#aaa}
+.ptd-choices button:first-of-type{border-bottom:1px solid #2b2b2b;border-radius:0}
+html:has(.ptd-home dialog[open]){overflow:hidden}
+@media(max-width:540px){
+  .ptd-places{padding:3px 10px 0;gap:13px}
+  .ptd-places button{font-size:12px;padding-right:13px}
+  .ptd-places #region{letter-spacing:.6px}
+  .ptd-places #clearAll{width:22px}
+  .ptd-home .ptd-top-shell .ptd-datebar{padding:0 14px 4px}
+  .ptd-home .ptd-headline small{font-size:10px}
+  .ptd-home .ptd-filter-strip{padding-inline:5px;gap:10px}
+  .ptd-home .ptd-filter-strip button{font-size:11px;padding-inline:1px}
+  .ptd-home .ptd-day-control h1{font-size:clamp(19px,6.4vw,28px);letter-spacing:2px}
+}
+@media(max-height:520px){.ptd-home .ptd-top-shell{position:relative}.ptd-home .ptd-star-button{top:68%}}

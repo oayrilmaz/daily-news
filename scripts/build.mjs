@@ -361,7 +361,7 @@ function staticSharePage(item){
   const id   = item.sid;
   const url  = `${SITE_ORIGIN}/s/${id}/`;
   const title= item.title;
-  const img  = item.image || `${SITE_ORIGIN}/assets/og-default.png`;
+  const img  = `${SITE_ORIGIN}/assets/ptd-share-v3.png`;
 
   const meta = `
 <meta name="robots" content="noindex,follow">
@@ -625,7 +625,8 @@ async function build(){
   items = dedupeByUrl(items).sort(sortByDateDesc);
 
   // Enrich article thumbnails
-  await enrichArticleImages(items);
+  // Use only our owned preview artwork; do not fetch publisher article images.
+  for (const it of items) it.image = `${SITE_ORIGIN}/assets/ptd-share-v3.png`;
 
   // ---------- Type-aware windows ----------
   const now = Date.now();

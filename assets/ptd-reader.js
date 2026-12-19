@@ -10,7 +10,7 @@ function unavailable(){host.replaceChildren(el('h1','','Article unavailable'),el
  document.title=x.title+' — PTD Today';host.replaceChildren();
  host.append(el('div','ptd-meta',[x.publisher,x.category,x.published&&new Date(x.published).toLocaleString()].filter(Boolean).join(' · ')),el('h1','',x.title));
  const actions=el('div','ptd-actions'),b=el('button','ptd-btn primary','Share article');b.onclick=()=>share(x.title,canonical);const original=el('a','ptd-btn','Open original source ↗');original.href=x.url;original.rel='noopener noreferrer';original.target='_blank';actions.append(b,original);host.append(actions);
- if(x.type==='video'&&/^[A-Za-z0-9_-]{11}$/.test(x.videoId||'')){const iframe=el('iframe');iframe.src='https://www.youtube-nocookie.com/embed/'+x.videoId;iframe.title=x.title;iframe.allowFullscreen=true;iframe.loading='lazy';host.append(iframe);}else if(external(x.image)){const img=el('img');img.src=x.image;img.alt='';img.loading='lazy';host.append(img);}
+ if(x.type==='video'&&/^[A-Za-z0-9_-]{11}$/.test(x.videoId||'')){const iframe=el('iframe');iframe.src='https://www.youtube-nocookie.com/embed/'+x.videoId;iframe.title=x.title;iframe.allowFullscreen=true;iframe.loading='lazy';host.append(iframe);}else {const img=el('img');img.src='/assets/ptd-share-v3.png';img.alt='PTD Today branded illustration';img.loading='lazy';host.append(img);}
  if(typeof x.summary==='string'&&x.summary)host.append(el('p','',x.summary));host.append(el('p','','Read the complete original report at the source above. PTD Today links to the publisher.'));
 })().catch(unavailable);
 })();

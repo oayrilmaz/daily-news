@@ -965,7 +965,7 @@ function renderMediaArticleHtml(item) {
   const channel = item.channel || "YouTube";
   const published = item.published_at || "";
   const youtubeUrl = item.url || "";
-  const thumb = item.thumbnail || SITE_ORIGIN + "/assets/og-default.png";
+  const thumb = SITE_ORIGIN + "/assets/ptd-share-v3.png";
 
   const ai = item.ai || {};
   const summary = ai.summary || "";
@@ -1166,7 +1166,7 @@ async function main() {
       channel: v.channel,
       published_at: v.published_at,
       url: v.url,
-      thumbnail: v.thumbnail,
+      thumbnail: SITE_ORIGIN + "/assets/ptd-share-v3.png",
       score: keywordScore(v),
       source_type: v.source_type,
       source_label: v.source_label,

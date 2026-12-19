@@ -2,6 +2,7 @@
 from pathlib import Path
 import json, re, sys, hashlib, base64, html
 from urllib.parse import urlparse
+from ptd_share_policy import apply_file, clean_feed, IMAGE, FEEDS
 ROOT=Path(__file__).resolve().parent.parent
 MARK='<!-- PTD-IDENTITY-V1 -->'
 SNIPPET=MARK+'\n<link rel="stylesheet" href="/assets/ptd-identity.css?v=1">\n<link id="ptd-theme" rel="stylesheet" href="/assets/ptd-legacy.css?v=1">\n<script defer src="/assets/ptd-legacy.js?v=1"></script>\n<script defer src="/assets/ptd-public.js?v=1"></script>\n'
@@ -12,7 +13,13 @@ EXCLUDE={'index.html','article.html'}
 def process(path,kind):
     raw=path.read_bytes()
     s=raw.decode('utf-8')
-    if MARK in s: return False
+    # Public generated pages receive the owned share image even if the design
+    # was already applied. Never modify private account/app surfaces.
+    changed=False
+    if path.parent!=ROOT and path.relative_to(ROOT).parts[0] in READ_DIRS+REDIRECT_DIRS:
+        changed=apply_file(path,replace_images=path.relative_to(ROOT).parts[0] in ('s','media','q','ai','articles'))
+        s=path.read_bytes().decode('utf-8')
+    if MARK in s: return changed
     if not re.search(r'</head\s*>',s,re.I) or not re.search(r'<html\b',s,re.I): return False
     # Keep existing canonical / Open Graph / structured data and original routes. 
     s=re.sub(r'<html\b',f'<html data-ptd-surface="{kind}"',s,count=1,flags=re.I)
@@ -41,8 +48,7 @@ def create_news_links():
             if p.exists():continue
             esc=lambda x:html.escape(str(x or ''),quote=True)
             uri='https://ptdtoday.com'+relative
-            image=item.get('image') or 'https://ptdtoday.com/assets/og-default.png'
-            if not isinstance(image,str) or urlparse(image).scheme not in ('http','https'):image='https://ptdtoday.com/assets/og-default.png'
+            image=IMAGE
             desc='Original source: '+str(item.get('publisher') or u.hostname)
             p.parent.mkdir(parents=True,exist_ok=True)
             p.write_text(f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,follow"><title>{esc(title)} — PTD Today</title><link rel="canonical" href="{uri}"><meta name="description" content="{esc(desc)}"><meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(desc)}"><meta property="og:type" content="article"><meta property="og:url" content="{uri}"><meta property="og:site_name" content="PTD Today"><meta property="og:image" content="{esc(image)}"><meta name="twitter:card" content="summary_large_image"><link rel="stylesheet" href="/assets/main.css"><script async src="https://www.googletagmanager.com/gtag/js?id=G-TVKD1RLFE5"></script><script>window.dataLayer=window.dataLayer||[];function gtag(){{dataLayer.push(arguments)}}gtag('js',new Date());gtag('config','G-TVKD1RLFE5');</script></head><body><main class="wrap"><h1>{esc(title)}</h1><p>{esc(desc)}</p><a class="btn" href="{esc(url)}" target="_blank" rel="noopener noreferrer">Open original source ↗</a><p>Read the original report at the publisher.</p></main></body></html>""",encoding='utf-8')
@@ -57,7 +63,9 @@ def main():
             if path.name in EXCLUDE or path.name.startswith('passkod-3d-lab'): continue
             checked+=1;count+=process(path,'app' if path.name in APPS else 'section')
         scopes=set(READ_DIRS+REDIRECT_DIRS)
-    if 's' in scopes:create_news_links()
+    if 's' in scopes:
+        create_news_links()
+        for name in FEEDS:clean_feed(ROOT/'data'/name)
     if 'public' in scopes:
         path=ROOT/'cosmos-public-moments.html'
         if path.exists():checked+=1;count+=process(path,'section')
