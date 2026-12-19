@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { MIN_VIEWS, relatedVideo } from './ptd_youtube.mjs';
 
 const ROOT = process.cwd();
 const QUEUE = 'data/cosmos-openai-qa-queue.json';
@@ -16,7 +17,6 @@ const HISTORY = 'data/cosmos-real-qa-history.json';
 const MANIFEST = 'data/cosmos-real-qa-latest.json';
 const ORIGIN = (process.env.SITE_ORIGIN || 'https://ptdtoday.com').replace(/\/+$/, '');
 const OPENAI = (process.env.OPENAI_API_KEY || '').trim();
-const YOUTUBE = (process.env.YOUTUBE_API_KEY || '').trim();
 const OPENAI_MODEL = process.env.COSMOS_QA_OPENAI_MODEL || 'gpt-4.1-mini';
 const TARGET = Math.min(10, Math.max(5, Number(process.env.COSMOS_QA_DAILY_COUNT || 7)));
 const MAX_RESEARCH = Math.max(TARGET, Math.min(65, Number(process.env.COSMOS_QA_MAX_RESEARCH || 25)));
@@ -151,27 +151,16 @@ async function openaiAnswer(q,accepted){
  if(a.supported!==true||!compact(a.short_answer)||compact(a.short_answer).length>90||compact(a.explanation).length<100) return null;
  return {short_answer:capped(a.short_answer,90),explanation:capped(a.explanation,1400),search_terms:capped(a.search_terms||q.question,75)};
 }
-async function youtubeVideo(q,terms){
- const search=new URL('https://www.googleapis.com/youtube/v3/search');
- Object.entries({key:YOUTUBE,part:'snippet',type:'video',videoEmbeddable:'true',maxResults:'8',safeSearch:'strict',q:terms||q.question,relevanceLanguage:'en'}).forEach(([k,v])=>search.searchParams.set(k,v));
- const r=await jsonFetch(search.href);
- const candidates=(r.items||[]).map(x=>({id:x.id?.videoId,title:stripHTML(x.snippet?.title),description:stripHTML(x.snippet?.description),channel:stripHTML(x.snippet?.channelTitle)})).filter(x=>VIDEO_ID.test(x.id));
- if(!candidates.length)return null;
- const u=new URL('https://www.googleapis.com/youtube/v3/videos');
- Object.entries({key:YOUTUBE,part:'status,snippet',id:candidates.map(x=>x.id).join(',')}).forEach(([k,v])=>u.searchParams.set(k,v));
- const detail=await jsonFetch(u.href);const live=new Map((detail.items||[]).map(x=>[x.id,x]));
- const ranked=candidates.map(x=>({ ...x, detail:live.get(x.id), match:Math.max(overlap(q.question,x.title),overlap(terms,x.title)) }))
- .filter(x=>x.detail?.status?.privacyStatus==='public' && x.detail?.status?.embeddable===true)
- .filter(x=>x.match>=0.25).sort((a,b)=>b.match-a.match);
- if(!ranked.length)return null;
- const x=ranked[0];return {title:x.title,channel:x.channel,url:`https://www.youtube.com/watch?v=${x.id}`,video_id:x.id,verified_at:now,match_score:Number(x.match.toFixed(2))};
+async function youtubeVideo(q,terms,used){
+ return relatedVideo(terms || q.question, title => Math.max(overlap(q.question,title),overlap(terms,title)), .25, used);
 }
 function renderPage(q,answer,video,canon,image){
  const t=escapeHTML(q.question),short=escapeHTML(answer.short_answer),explanation=escapeHTML(answer.explanation);
- const desc=escapeHTML(capped(answer.short_answer+' — COSMOS explains the answer and shares a related video.',155));
- const source=escapeHTML(q.source_url),answerURL=escapeHTML(q.accepted.url),videoURL=escapeHTML(video.url),videoTitle=escapeHTML(video.title),author=escapeHTML(q.source_author),answerAuthor=escapeHTML(q.accepted.author),link=escapeHTML(canon);
+ const desc=escapeHTML(capped(answer.short_answer,155));
+ const source=escapeHTML(q.source_url),answerURL=escapeHTML(q.accepted.url),author=escapeHTML(q.source_author),answerAuthor=escapeHTML(q.accepted.author),link=escapeHTML(canon);
+ const videoSection=video ? `<section><h2>Watch a related explanation</h2><div class="video"><a rel="noopener noreferrer" target="_blank" href="${escapeHTML(video.url)}"><strong>${escapeHTML(video.title)}</strong></a><p class="small">On YouTube · ${escapeHTML(video.channel)} · Availability may change</p></div></section>` : '';
  const cosmos=`${ORIGIN}/cosmos.html?question=${encodeURIComponent(q.question).slice(0,500)}`;
- return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${t} | PTD Today COSMOS</title><meta name="description" content="${desc}"><meta name="robots" content="index,follow"><link rel="canonical" href="${link}"><meta property="og:title" content="${t}"><meta property="og:description" content="${desc}"><meta property="og:type" content="article"><meta property="og:url" content="${link}"><meta property="og:image" content="${escapeHTML(image)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="${escapeHTML(image)}"><meta name="referrer" content="strict-origin-when-cross-origin"><style>*{box-sizing:border-box}body{margin:0;background:#fff;color:#18202a;font:17px/1.65 system-ui,-apple-system,sans-serif}main{max-width:780px;margin:auto;padding:clamp(20px,5vw,56px)}.top{font-weight:800;letter-spacing:.17em;font-size:.85rem}h1{font-size:clamp(2rem,5vw,3.25rem);line-height:1.16;letter-spacing:-.04em}h2{font-size:1.4rem}section{border-top:1px solid #e5e8ee;padding:24px 0}a{color:#145a8d}a.button{display:inline-block;background:#19232c;color:white;text-decoration:none;border-radius:35px;padding:13px 21px;font-weight:650}p{overflow-wrap:anywhere}.tag{font-size:.8rem;color:#68727d;text-transform:uppercase;letter-spacing:.1em}.explain{white-space:pre-wrap}.video{border:1px solid #e2e5e9;border-radius:18px;padding:18px}.video img{width:100%;max-width:420px;border-radius:12px}.small{font-size:.85rem;color:#66717a}</style></head><body><main><div class="top">COSMOS · LOOK DEEPER</div><p class="tag">Actual question posted on ${escapeHTML(q.site)} · Researched by COSMOS</p><h1>${t}</h1><section><h2>The short answer</h2><p>${short}</p><h2>Explore the answer</h2><p class="explain">${explanation}</p></section><section><h2>Watch a related explanation</h2><div class="video"><a rel="noopener noreferrer" target="_blank" href="${videoURL}"><img loading="lazy" alt="YouTube video thumbnail for ${videoTitle}" src="https://i.ytimg.com/vi/${video.video_id}/hqdefault.jpg"><div><strong>${videoTitle}</strong></div></a><p class="small">On YouTube · ${escapeHTML(video.channel)} · Availability may change</p></div></section><section><h2>Original question and sources</h2><p><a rel="noopener noreferrer" href="${source}">Read the original question</a> (asked by ${author})</p><p><a rel="noopener noreferrer" href="${answerURL}">Read the accepted community answer</a> (by ${answerAuthor}). Attribution: Stack Exchange content, ${escapeHTML(q.accepted.license)}. This COSMOS summary is independently written, not a reproduction of the source answer.</p><p class="small">Community engagement snapshot: ${q.views} views, ${q.score} score at discovery. This is a real posted question, not a global Google search ranking. Trending-topic matches are held for editorial review, not X automation. Checked ${escapeHTML(now.slice(0,10))}.</p></section><section><h2>Continue exploring</h2><p>Ask a follow-up or investigate another connection in public COSMOS.</p><a class="button" href="${escapeHTML(cosmos)}">Explore with COSMOS</a></section></main></body></html>`;
+ return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${t} | PTD Today COSMOS</title><meta name="description" content="${desc}"><meta name="robots" content="index,follow"><link rel="canonical" href="${link}"><meta property="og:title" content="${t}"><meta property="og:description" content="${desc}"><meta property="og:type" content="article"><meta property="og:url" content="${link}"><meta property="og:image" content="${escapeHTML(image)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="${escapeHTML(image)}"><meta name="referrer" content="strict-origin-when-cross-origin"><style>*{box-sizing:border-box}body{margin:0;background:#fff;color:#18202a;font:17px/1.65 system-ui,-apple-system,sans-serif}main{max-width:780px;margin:auto;padding:clamp(20px,5vw,56px)}.top{font-weight:800;letter-spacing:.17em;font-size:.85rem}h1{font-size:clamp(2rem,5vw,3.25rem);line-height:1.16;letter-spacing:-.04em}h2{font-size:1.4rem}section{border-top:1px solid #e5e8ee;padding:24px 0}a{color:#145a8d}a.button{display:inline-block;background:#19232c;color:white;text-decoration:none;border-radius:35px;padding:13px 21px;font-weight:650}p{overflow-wrap:anywhere}.tag{font-size:.8rem;color:#68727d;text-transform:uppercase;letter-spacing:.1em}.explain{white-space:pre-wrap}.video{border:1px solid #e2e5e9;border-radius:18px;padding:18px}.video img{width:100%;max-width:420px;border-radius:12px}.small{font-size:.85rem;color:#66717a}</style></head><body><main><div class="top">COSMOS · LOOK DEEPER</div><p class="tag">Actual question posted on ${escapeHTML(q.site)} · Researched by COSMOS</p><h1>${t}</h1><section><h2>The short answer</h2><p>${short}</p><h2>Explore the answer</h2><p class="explain">${explanation}</p></section>${videoSection}<section><h2>Original question and sources</h2><p><a rel="noopener noreferrer" href="${source}">Read the original question</a> (asked by ${author})</p><p><a rel="noopener noreferrer" href="${answerURL}">Read the accepted community answer</a> (by ${answerAuthor}). Attribution: Stack Exchange content, ${escapeHTML(q.accepted.license)}. This COSMOS summary is independently written, not a reproduction of the source answer.</p><p class="small">Community engagement snapshot: ${q.views} views, ${q.score} score at discovery. This is a real posted question, not a global Google search ranking. Trending-topic matches are held for editorial review, not X automation. Checked ${escapeHTML(now.slice(0,10))}.</p></section><section><h2>Continue exploring</h2><p>Ask a follow-up or investigate another connection in public COSMOS.</p><a class="button" href="${escapeHTML(cosmos)}">Explore with COSMOS</a></section></main></body></html>`;
 }
 function sitemapAdd(urls){const file='sitemap-cosmos.xml';if(!fs.existsSync(file))return;let xml=fs.readFileSync(file,'utf8');
  const add=urls.filter(u=>!xml.includes(`<loc>${u}</loc>`)).map(u=>`<url><loc>${escapeHTML(u)}</loc><lastmod>${now.slice(0,10)}</lastmod></url>`).join('\n');
@@ -182,7 +171,12 @@ function test(){
  invariant(!cleanURL('https://evil.example.org/q',['stackexchange.com']),'Source domain');
  invariant(VIDEO_ID.test('dQw4w9WgXcQ'),'video format');
  const sample={question:'Why does our sky appear blue during daylight?',tags:['physics']};
- const sampleAnswer={short_answer:'Air scatters blue sunlight more strongly.'};
+ const sampleAnswer={short_answer:'Air scatters blue sunlight more strongly.',explanation:'Test'};
+ const example={...sample,accepted:{author:'Author',url:'https://example.org/a'},source_url:'https://example.org/q'};
+ const without=renderPage(example,sampleAnswer,null,'https://ptdtoday.com/q/test.html','test.png');
+ invariant(!without.includes('Watch a related explanation') && without.includes('Original question and sources'),'Answer without optional video');
+ const withClip=renderPage(example,sampleAnswer,{title:'A & B',channel:'Demo',url:'https://www.youtube.com/watch?v=demo1234567'},'test','test.png');
+ invariant(withClip.includes('A &amp; B') && withClip.includes('Watch a related explanation') && !withClip.includes('ytimg.com'),'Video link escaped');
  invariant(topicMatch('international space station','Why is the international space station orbiting?'),'trend match');
  invariant(!topicMatch('coffee shop','How does the universe expand?'),'unrelated trend');
  invariant(TARGET>=5&&TARGET<=10,'target range');
@@ -191,9 +185,10 @@ function test(){
 }
 async function main(){
  if(process.env.COSMOS_QA_SELF_TEST==='1'){test();return}
- invariant(OPENAI && YOUTUBE,'Missing required secrets OPENAI_API_KEY or YOUTUBE_API_KEY. No changes made.');
+ invariant(OPENAI,'Missing OPENAI_API_KEY. No changes made.');
  const previous=readJson(QUEUE,{});
  if(previous.policy?.mode==='cosmos_openai_qa_v957' && Date.now()-Date.parse(previous.updated_at)<FRESH_HOURS*3600000 && Date.now()>=Date.parse(previous.updated_at)){
+  if(process.env.GITHUB_OUTPUT)fs.appendFileSync(process.env.GITHUB_OUTPUT,'unchanged=true\n');
   console.log('Current real Q&A queue still fresh. No files changed.');return;
  }
  const history=readJson(HISTORY,{items:[]});const published=readJson('data/social-published.json',{published:[]});
@@ -202,13 +197,15 @@ async function main(){
  console.log(`Discovered ${candidates.length} eligible real questions; ${trends.length} regional Google Trends topic signals (review-only).`);
  const {pool,review}=questionPool(candidates,trends,used);
  console.log(`${review.length} trend-associated questions held for review, not automatically published.`);
- const outputs=[];
+ const outputs=[],usedVideos=new Set();
  for(const q of pool.slice(0,MAX_RESEARCH)){
   if(outputs.length>=TARGET)break;
   try{
    const accepted=await acceptedAnswer(q);if(!accepted)continue;
    const answer=await openaiAnswer(q,accepted);if(!answer)continue;
-   const video=await youtubeVideo(q,answer.search_terms);if(!video)continue;
+   // A source-checked answer can stand alone. Omit an unverified attachment.
+   const video=await youtubeVideo(q,answer.search_terms,usedVideos);
+   if(video)usedVideos.add(video.video_id);
    const id=`realqa-${q.site}-${q.question_id}`;invariant(SAFE_ID.test(id),'Unsafe id');
    const base=`${ORIGIN}/q/${id}.html`;const dest=base;
    const image=`${ORIGIN}/assets/cosmos-x-cards/${id}.png`;
@@ -221,17 +218,17 @@ async function main(){
        selection_basis:'Engagement on an actual Stack Exchange question, NOT global search rank',
        observed_views:q.views,observed_score:q.score,trend_topic_match:false},
       __page:renderPage({...q,accepted},answer,video,base,image)});
-   console.log(`Selected ${id}: ${q.question} | YouTube ${video.video_id}`)
+   console.log(`Selected ${id}: ${q.question} | YouTube ${video?.video_id || 'omitted'}`)
   }catch(e){console.warn(`Skipping ${q.site}/${q.question_id}: ${e.message}`)}
  }
- if(outputs.length<TARGET)throw Error(`Only ${outputs.length}/${TARGET} source-checked Q&A posts. Existing queue preserved. Lower COSMOS_QA_DAILY_COUNT only if fewer high-quality verified videos exist.`);
+ if(outputs.length<TARGET)throw Error(`Only ${outputs.length}/${TARGET} source-checked Q&A posts. Existing queue preserved.`);
  // Validate every page and caption before writing / replacing the queue.
  const items=outputs.map(({__page,...item})=>item);
  for(const o of outputs){const file=path.join('q',o.id+'.html');fs.mkdirSync('q',{recursive:true});fs.writeFileSync(file,o.__page,'utf8')}
- saveJson(QUEUE,{schema_version:'2.0',updated_at:now,generated_by:'scripts/cosmos_openai_site_qa_v957.mjs',policy:{mode:'cosmos_openai_qa_v957',source:'Real Stack Exchange questions with accepted answers; trend-related questions held for review',youtube:'API-verified public embeddable video',ai_provider:'OpenAI',automatic_platforms:[],site_only:true,visuals:'original_locally_rendered_per_post_1200x630_png',target_count:TARGET},items});
+ saveJson(QUEUE,{schema_version:'2.0',updated_at:now,generated_by:'scripts/cosmos_openai_site_qa_v957.mjs',policy:{mode:'cosmos_openai_qa_v957',source:'Real Stack Exchange questions with accepted answers; trend-related questions held for review',youtube:'Optional approved publisher and YouTube-verified minimum views',min_youtube_views:MIN_VIEWS,ai_provider:'OpenAI',automatic_platforms:[],site_only:true,visuals:'original_locally_rendered_per_post_1200x630_png',target_count:TARGET},items});
  // Public-only editorial archive: it is not an authenticated Life Worker moment.
  const oldFeed=readJson(PUBLIC_FEED,{items:[]});
- const feedItems=items.map(x=>({id:x.id,type:'cosmos_editorial_question',visibility:'public',source:'openai_verified_stackexchange',published_at:now,category:x.discovery.domain,question:x.title,short_answer:x.discovery.short_answer,url:x.source_url,image_url:x.discovery.visual_card_url,sources:x.discovery.sources,youtube_url:x.discovery.youtube.url,origin:'site_article'}));
+ const feedItems=items.map(x=>({id:x.id,type:'cosmos_editorial_question',visibility:'public',source:'openai_verified_stackexchange',published_at:now,category:x.discovery.domain,question:x.title,short_answer:x.discovery.short_answer,url:x.source_url,image_url:x.discovery.visual_card_url,sources:x.discovery.sources,youtube_url:x.discovery.youtube?.url || null,origin:'site_article'}));
  const archiveMap=new Map();
  for(const row of [...oldFeed.items||[],...feedItems]){
    if(!row||!/^realqa-[a-z0-9-]+$/.test(String(row.id||''))||row.visibility!=='public'||row.type!=='cosmos_editorial_question')continue;
@@ -240,7 +237,7 @@ async function main(){
  }
  const archived=[...archiveMap.values()].sort((a,b)=>Date.parse(b.published_at)-Date.parse(a.published_at)).slice(0,500);
  saveJson(PUBLIC_FEED,{version:'9.5.7',public_only:true,visibility:'public',updated_at:now,count:archived.length,items:archived});
- saveJson(MANIFEST,{generated_at:now,items:items.map(x=>({id:x.id,question:x.title,source:x.discovery.question_source,video:x.discovery.youtube.url,cosmos:x.source_url,score:pool.find(q=>`realqa-${q.site}-${q.question_id}`===x.id)?.score}))});
+ saveJson(MANIFEST,{generated_at:now,items:items.map(x=>({id:x.id,question:x.title,source:x.discovery.question_source,video:x.discovery.youtube?.url || null,cosmos:x.source_url,score:pool.find(q=>`realqa-${q.site}-${q.question_id}`===x.id)?.score}))});
  history.items=[...(history.items||[]),...items.map(x=>({id:x.id,created_at:now}))].slice(-1000);saveJson(HISTORY,history);
  saveJson(REVIEW_FILE,{generated_at:now,source_description:'Best-effort multi-region Google Trends RSS + real community questions; editorial review only',regions:TRENDS_REGIONS,trend_topic_count:trends.length,review_items:review,automatic_publication_eligible:false});
  sitemapAdd(items.map(x=>x.source_url.split('?')[0]));

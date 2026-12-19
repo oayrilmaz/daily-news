@@ -42,6 +42,10 @@ def create_news_links():
             sid=base64.urlsafe_b64encode(hashlib.sha1(url.encode()).digest()).decode().rstrip('=')[:10]
             original=item.get('sid')
             if isinstance(original,str) and re.fullmatch(r'[A-Za-z0-9_-]+',original) and (ROOT/'s'/original/'index.html').exists():sid=original
+            # build.mjs produces all new eligible YouTube share pages. Keep
+            # historical permalinks working without creating links from old RSS.
+            if (item.get('type')=='video' or re.search(r'(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|youtubeeducation\.com)\.?$',u.hostname or '')):
+                if not (ROOT/'s'/sid/'index.html').is_file():continue
             relative=f'/s/{sid}/'
             mapped[url]={'share':relative,**{k:item[k] for k in ('publisher','category','published') if k in item}}
             p=ROOT/'s'/sid/'index.html'

@@ -1,12 +1,13 @@
 /**
  * COSMOS v7.3.0 — EXPLICIT HUMAN APPROVAL publisher for v7.2 review artifacts.
- * No API calls; never writes an X queue or COSMOS Next private timeline.
+ * Checks YouTube only for explicitly requested clips. Never writes an X queue or private timeline.
  * Separate public registry: data/cosmos-approved-moments.json (v7.2 leaves it alone).
  * Modes: preview, publish, retract. Must run on approved GitHub workflow/manual user action.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { recheckDraft } from './ptd_youtube.mjs';
 
 const ROOT = process.cwd();
 const VERSION='7.3.0';
@@ -125,21 +126,23 @@ function writeAll(registry,event,commitPaths){
  fs.writeFileSync(path.join(OUTPUT,'commit-paths.txt'),[...new Set(paths)].join('\n')+'\n');
  save(path.join(OUTPUT,'operation-summary.json'),{mode:MODE,item_id:ID,event,commit_paths:[...new Set(paths)],public_url:event.action==='publish'?siteLink(ID):null});
 }
-function preview(){
+async function preview(){
  const {item,entry,src,cardBuffer}=getInputs();
  const edited=editable(item,src);
- const obj=makeMoment(item,edited,src,'PREVIEW',cardBuffer);
+ const obj=await makeMoment(item,edited,src,'PREVIEW',cardBuffer);
  fs.mkdirSync(OUTPUT,{recursive:true});
  const offlineCard='data:image/png;base64,'+cardBuffer.toString('base64');
  fs.writeFileSync(path.join(OUTPUT,'preview.html'),renderPage(obj,offlineCard).replace('<meta name="robots" content="index,follow">','<meta name="robots" content="noindex,nofollow">').replace('</h1><span class="pill">','</h1><p style="border:2px solid #c55;padding:10px">UNPUBLISHED LOCAL PREVIEW — DO NOT SHARE AS FACT-CHECKED CONTENT.</p><span class="pill">'));
  save(path.join(OUTPUT,'preview-summary.json'),{mode:'preview',source_run_id:RUN_ID,item_id:ID,editorial_status:entry.status,flagged_reasons:entry.reasons,question:edited.question,publication_performed:false});
  console.log(`[COSMOS v${VERSION}] PREVIEW ONLY: ${ID} (${entry.status}); no public website edits`);
 }
-function makeMoment(item,edited,src,reviewedAt,cardBuffer){
+async function makeMoment(item,edited,src,reviewedAt,cardBuffer){
+ const youtube = INCLUDE_VIDEO && item.youtube ? await recheckDraft(item.youtube) : null;
+ if(INCLUDE_VIDEO && item.youtube && !youtube)console.warn('::warning::Omitted video that did not pass current YouTube checks.');
  const sources=src.map(s=>({title:clean(s.title||s.url),url:sourceUrl(s.url),domain:new URL(s.url).hostname,source_read:s.source_read||null}));
- return {id:ID,moment_type:'cosmos_editorial_question',publication_status:'published',question:edited.question,short_answer:edited.short_answer,explanation:edited.explanation,category:clean(item.editorial_category),trend_topic:clean(item.trend_topic),event_key:norm(item.event_key||item.trend_topic),regions:Array.isArray(item.trend_regions)?item.trend_regions:[],sources,source_run_id:RUN_ID,reviewer:REVIEWER,published_at:reviewedAt,url:siteLink(ID),image_url:imageLink(ID),youtube:INCLUDE_VIDEO&&item.youtube?{title:clean(item.youtube.title),channel:clean(item.youtube.channel),url:sourceUrl(item.youtube.url)}:null,grok_perspective:INCLUDE_GROK?clean(item.grok_perspective):null,manual_source_verification:true,automatic_x_eligible:false,editorial_source_type:item.question_source_type};
+ return {id:ID,moment_type:'cosmos_editorial_question',publication_status:'published',question:edited.question,short_answer:edited.short_answer,explanation:edited.explanation,category:clean(item.editorial_category),trend_topic:clean(item.trend_topic),event_key:norm(item.event_key||item.trend_topic),regions:Array.isArray(item.trend_regions)?item.trend_regions:[],sources,source_run_id:RUN_ID,reviewer:REVIEWER,published_at:reviewedAt,url:siteLink(ID),image_url:imageLink(ID),youtube,grok_perspective:INCLUDE_GROK?clean(item.grok_perspective):null,manual_source_verification:true,automatic_x_eligible:false,editorial_source_type:item.question_source_type};
 }
-function publish(){
+async function publish(){
  assert(VERIFY==='I_VERIFIED','You must explicitly attest I_VERIFIED after checking primary and independent sources');
  assert(CONFIRM==='PUBLISH','Type PUBLISH as second confirmation');
  const {item,entry,src,cardBuffer}=getInputs();
@@ -151,7 +154,7 @@ function publish(){
  const recentDays=7*24*60*60*1000;
  assert(!registry.items.some(x=>norm(x.event_key||x.trend_topic)===incomingEvent &&
    Date.now()-Date.parse(x.published_at||0)<recentDays),'Another question for this event was published in the last seven days');
- const time=new Date().toISOString(),obj=makeMoment(item,explanation,src,time,cardBuffer);
+ const time=new Date().toISOString(),obj=await makeMoment(item,explanation,src,time,cardBuffer);
  const outFile=path.join(PUBLIC_DIR,ID+'.html');
  const outCard=path.join(CARD_DIR,ID+'.png');
  assert(!fs.existsSync(outFile) && !fs.existsSync(outCard),'Existing public file collision; publisher refuses overwrite');
@@ -175,4 +178,4 @@ function retract(){
  writeAll(registry,event,[page,card]);
  console.log(`[COSMOS v${VERSION}] RETRACT staged: ${ID}; CDN/search engine caches may persist.`);
 }
-try{validateCommon();if(MODE==='preview')preview();else if(MODE==='publish')publish();else retract();}catch(e){console.error(e.message);process.exitCode=1}
+try{validateCommon();if(MODE==='preview')await preview();else if(MODE==='publish')await publish();else retract();}catch(e){console.error(e.message);process.exitCode=1}
