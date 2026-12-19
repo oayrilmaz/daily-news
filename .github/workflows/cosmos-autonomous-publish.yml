@@ -160,6 +160,10 @@ jobs:
             artifacts/cosmos-autonomous-publish/
             artifacts/cosmos-public-distribution/
 
+      - name: Apply PTD Today identity to public output
+        if: ${{ success() && env.COSMOS_SITE_MODE == 'live' && env.COSMOS_AUTO_SITE_PUBLISH_ENABLED == 'true' }}
+        run: python3 scripts/ptd_apply_identity.py trends public
+
       - name: Commit only allowlisted website files and safe status after live run
         if: ${{ success() && env.COSMOS_SITE_MODE == 'live' && env.COSMOS_AUTO_SITE_PUBLISH_ENABLED == 'true' }}
         shell: bash

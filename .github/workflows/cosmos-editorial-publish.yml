@@ -141,6 +141,10 @@ jobs:
           retention-days: 7
           path: artifacts/cosmos-publish-preview/
           if-no-files-found: error
+      - name: Apply PTD Today identity to public output
+        if: ${{ inputs.operation != 'preview' }}
+        run: python3 scripts/ptd_apply_identity.py trends
+
       - name: Verify and commit ONLY approved website paths
         if: ${{ inputs.operation != 'preview' }}
         shell: bash
