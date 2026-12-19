@@ -58,9 +58,21 @@ class World(unittest.TestCase):
             if url.endswith('.txt'):
                 return b'123 abc http://data.gdeltproject.org/gdeltv2/20261219120000.gkg.csv.zip\n'
             return archive()
-        self.assertEqual(len(collect(fixture,NOW)),7)
+        self.assertEqual(len(collect(fixture,NOW)),16)
         self.assertIn(BASE+'20261219120000.gkg.csv.zip',seen)
-        self.assertIn(BASE+'20261218160000.gkg.csv.zip',seen)
+        self.assertIn(BASE+'20261218140000.gkg.csv.zip',seen)
+        self.assertIn(BASE+'20261219114500.gkg.csv.zip',seen)
+        self.assertEqual(len(seen),17)
+
+    def test_fallback_manifest(self):
+        seen=[]
+        def fixture(url, _):
+            seen.append(url)
+            if url==GV: return RSS
+            if url.endswith('.txt'): return b'invalid manifest'
+            return archive()
+        self.assertEqual(len(collect(fixture,NOW)),16)
+        self.assertIn(BASE+'20261219104500.gkg.csv.zip',seen)
 
 
 if __name__=='__main__':

@@ -30,7 +30,7 @@ const defaults={query:'',region:'',country:'',subject:'',day:''};
 const kinds={news:'AI News',media:'Video',intelligence:'AI scenario',questions:'COSMOS Q&A'};
 const filterNames={region:'Region',country:'Country',subject:'Topic'};
 const unselected={region:'Global',country:'All countries',subject:'All topics'};
-let all=[],active=[],lane='news',limit=60,selected=today,failed=0,worldFailed=false;
+let all=[],active=[],lane='all',limit=60,selected=today,failed=0,worldFailed=false;
 let filters={...defaults},dates=[],editing='',ready=false;
 const named={amp:'&',quot:'"',apos:"'",lt:'<',gt:'>',nbsp:' ',lsquo:'‘',rsquo:'’',ldquo:'“',rdquo:'”',ndash:'–',mdash:'—',hellip:'…'};
 function headline(value){
@@ -166,7 +166,7 @@ function dateHeader(day){
 function makeHeadline(x,i){
   const r=el('div','ptd-row'+(i%2?' right':''));
   const a=el('a','ptd-headline');a.href=x.url;
-  const label=x.type==='news'?'AI News · '+(filters.subject||x.subjects[0]):kinds[x.type];
+  const label=['news','intelligence'].includes(x.type)?kinds[x.type]+' · '+(filters.subject||x.subjects[0]):kinds[x.type];
   const detail=[displayPublisher(x.publisher)||x.regions[0],(x.indexed?'Indexed ':'')+clock.format(x.timestamp)].filter(Boolean);
   const meta=el('small');
   meta.append(el('span','ptd-kind',label),document.createTextNode(' · '+detail.join(' · ')));
@@ -233,7 +233,7 @@ function render(keep=false){
     b.onclick=()=>{const y=scrollY;limit+=60;render(true);scrollTo(0,y);};
     const more=el('div','ptd-more');more.append(b);rail.append(more);
   }
-  const status=[lane==='all'?'AI news + AI scenarios':'',filters.query,filters.day?'Through '+nice(filters.day):'',
+  const status=[filters.query,filters.day?'Through '+nice(filters.day):'',
     isFiltered?active.length+(active.length===1?' entry':' entries'):'',
     worldFailed&&['all','news'].includes(lane)?'AI news feed not available yet':'',failed?'Some feeds unavailable':''];
   $('filterStatus').textContent=status.filter(Boolean).join(' · ');

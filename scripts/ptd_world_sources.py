@@ -9,6 +9,7 @@ import re
 import sys
 import zipfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
@@ -177,15 +178,22 @@ def collect(get=fetch, now=None):
         warn('GDELT update index unavailable ('+type(error).__name__+'). Trying recent UTC batches.')
         t = now - timedelta(minutes=75)
         batch = t.replace(minute=t.minute//15*15,second=0,microsecond=0)
-    # Sample the day across time zones. Construct every request from fixed hosts.
-    for hours in (0, 4, 8, 12, 16, 20):
-        slot = batch - timedelta(hours=hours)
+    # Sample every two hours plus adjacent recent batches to improve the
+    # chance of finding independent reports of the same event. All requests
+    # are still fixed-host, size/time limited and do not fetch publisher pages.
+    offsets = [0, 15, 30, 45] + list(range(120, 24*60, 120))
+    slots = [batch - timedelta(minutes=m) for m in offsets]
+    def read_slot(slot):
         try:
             rows = list(read_gkg(get(BASE + slot.strftime(STAMP)+'.gkg.csv.zip', 24*MIB),slot))
             print(f'GDELT {timestamp(slot)} — {len(rows)} candidates', file=sys.stderr)
-            found.extend(rows)
+            return rows
         except Exception as error:
             warn(f'GDELT {timestamp(slot)} unavailable ({type(error).__name__})')
+            return []
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        for rows in executor.map(read_slot, slots):
+            found.extend(rows)
     if not found:
         warn('GDELT returned no eligible headlines. Checking Global Voices.')
     try:
