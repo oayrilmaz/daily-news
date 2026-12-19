@@ -37,7 +37,8 @@ jobs:
           node --check scripts/cosmos_openai_site_qa_v957.mjs
           COSMOS_QA_SELF_TEST=1 node scripts/cosmos_openai_site_qa_v957.mjs
           python -m py_compile scripts/cosmos_site_qa_cards_v957.py
-      - name: Generate source-verified Q&A and verified YouTube links for COSMOS website
+      - name: Generate source-verified Q&A with optional eligible YouTube videos
+        id: qa_batch
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
@@ -46,13 +47,17 @@ jobs:
           SITE_ORIGIN: https://ptdtoday.com
         run: node scripts/cosmos_openai_site_qa_v957.mjs
       - name: Install illustration dependency
+        if: steps.qa_batch.outputs.unchanged != 'true'
         run: python -m pip install --disable-pip-version-check 'Pillow>=10,<13'
       - name: Render site preview cards
+        if: steps.qa_batch.outputs.unchanged != 'true'
         run: python scripts/cosmos_site_qa_cards_v957.py
       - name: Validate new site pages and public-only timeline feed
+        if: steps.qa_batch.outputs.unchanged != 'true'
         run: |
-          node - <<'NODE'
-          const fs=require('fs');
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import { MIN_VIEWS, checkedLink } from './scripts/ptd_youtube.mjs';
           const q=JSON.parse(fs.readFileSync('data/cosmos-openai-qa-queue.json','utf8'));
           const f=JSON.parse(fs.readFileSync('data/cosmos-openai-qa-timeline.json','utf8'));
           if(q.policy?.mode!=='cosmos_openai_qa_v957'||q.policy?.site_only!==true)throw Error('Unexpected site output');
@@ -60,7 +65,10 @@ jobs:
           if(f.public_only!==true || !Array.isArray(f.items))throw Error('Invalid public archive');
           for(const item of q.items){
             if(item.enabled!==false || item.platforms?.length)throw Error('Social publication must be disabled');
-            if(!item.discovery?.real_question||!item.discovery?.full_answer||!item.discovery?.youtube?.video_id)throw Error('Unverified Q&A');
+            if(!item.discovery?.real_question||!item.discovery?.full_answer)throw Error('Unverified Q&A');
+            const clip = item.discovery.youtube;
+            if(q.policy.min_youtube_views!==MIN_VIEWS || (clip!==null && !checkedLink(clip)))throw Error('Unverified optional video');
+            if(f.items.find(row=>row.id===item.id)?.youtube_url !== (clip?.url || null))throw Error('Timeline video mismatch');
             if('grok_perspective' in item.discovery)throw Error('Unexpected Grok dependency');
             const link=new URL(item.source_url);if(link.hostname!=='ptdtoday.com'||!/^\/q\/realqa-[a-z0-9-]+\.html$/.test(link.pathname))throw Error('Bad page URL');
             if(!fs.existsSync(link.pathname.slice(1)))throw Error('Missing question page');
@@ -73,9 +81,11 @@ jobs:
           console.log(`Validated ${q.items.length} OpenAI source-verified Q&A pages, images, YouTube links and public timeline markers`);
           NODE
       - name: Apply PTD Today visual identity
+        if: steps.qa_batch.outputs.unchanged != 'true'
         run: python3 scripts/ptd_apply_identity.py q
 
       - name: Commit website and public archive assets only
+        if: steps.qa_batch.outputs.unchanged != 'true'
         run: |
           git config user.name github-actions
           git config user.email github-actions@users.noreply.github.com

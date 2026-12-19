@@ -236,8 +236,14 @@ def main():
         if not low<=len(items)<=high or any(k!='discovery' for k in kinds):
             raise ValueError(f'{mode} requires {low}–{high} real sourced Q&A discoveries')
         for item in items:
-            if not item.get('discovery',{}).get('real_question') or not item.get('discovery',{}).get('youtube',{}).get('video_id'):
-                raise ValueError('Q&A missing actual question provenance or verified YouTube video')
+            discovery=item.get('discovery') or {}
+            if not discovery.get('real_question') or not discovery.get('full_answer'):
+                raise ValueError('Q&A missing actual question provenance or answer')
+            clip=discovery.get('youtube')
+            if clip is not None and not (isinstance(clip, dict) and clip.get('video_id')
+                    and clip.get('channel_id') and clip.get('verified_at')
+                    and clip.get('min_views_met') == queue['policy'].get('min_youtube_views')):
+                raise ValueError('Unverified optional YouTube attachment')
     for item in items:
         ident=slug_id(item['id'])
         image=CARDS/(ident+'.png')

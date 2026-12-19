@@ -17,6 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { checkedLink, approvalFields } from './ptd_youtube.mjs';
 import os from 'node:os';
 import assert from 'node:assert/strict';
 
@@ -183,12 +184,13 @@ async function composeAndAudit(item,available){
 }
 function eligibleMedia(original,question){
  // Safe-by-default: optional media must have an actual event-level title match.
- const y=original.youtube;if(!y||Number(y.match_score||0)<.86||!/^[A-Za-z0-9_-]{11}$/.test(y.video_id||''))return null;
+ const y=original.youtube;
+ if(!checkedLink(y) || !y.video_id || !Number.isFinite(y.match_score) || y.match_score<.86)return null;
  if(/\b(birthday|viral|rumor|rumour|prank|gossip|drama)\b/i.test(y.title))return null;
  const t=new Set(tokens(question));const v=new Set(tokens(y.title));
  const common=[...t].filter(w=>v.has(w));
  if(common.length<3)return null;
- return {title:clean(y.title),channel:clean(y.channel),url:`https://www.youtube.com/watch?v=${y.video_id}`};
+ return {title:clean(y.title),channel:clean(y.channel),url:y.url,video_id:y.video_id,...approvalFields(y)};
 }
 function publicRecord(original,proposal,when){
  const id='global-'+slug(proposal.question).slice(0,48)+'-'+sha(original.id+'|'+proposal.question);
