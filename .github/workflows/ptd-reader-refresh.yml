@@ -1,0 +1,55 @@
+name: PTD Today - Historical article reader refresh
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/ptd_reader_migrate.py'
+      - '.github/workflows/ptd-reader-refresh.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: ptd-ai-news-and-share
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Install archive HTML parser
+        run: python3 -m pip install --disable-pip-version-check beautifulsoup4==4.13.4
+      - name: Test and migrate archived articles (no AI calls)
+        run: |
+          python3 scripts/test_ptd_reader_migrate.py
+          python3 scripts/ptd_reader_migrate.py
+      - name: Commit only archived reader pages and index
+        id: publish
+        run: |
+          set -euo pipefail
+          git add -- articles/ ai/ data/ptd-archive-index.json
+          if [ -d ai-news ]; then git add -- ai-news/; fi
+          test -z "$(git diff --cached --name-only --diff-filter=D)"
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Preserve historical AI articles in clean archive readers'
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              echo 'changed=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git fetch origin main
+            git rebase origin/main
+          done
+          exit 1
+      - name: Request GitHub Pages build
+        if: steps.publish.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent

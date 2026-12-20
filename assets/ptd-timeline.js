@@ -27,10 +27,10 @@ const nice=day=>new Date(day+'T12:00:00').toLocaleDateString(undefined,{month:'l
 const clock=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
 const groups=new Map();
 const defaults={query:'',region:'',country:'',subject:'',day:''};
-const kinds={news:'AI News',media:'Video',intelligence:'AI scenario',questions:'COSMOS Q&A'};
+const kinds={news:'AI News',media:'Video',intelligence:'Archived scenario',questions:'COSMOS Q&A'};
 const filterNames={region:'Region',country:'Country',subject:'Topic'};
 const unselected={region:'Global',country:'All countries',subject:'All topics'};
-let all=[],active=[],lane='all',limit=60,selected=today,failed=0,worldFailed=false;
+let all=[],active=[],lane='news',limit=60,selected=today,failed=0,worldFailed=false;
 let filters={...defaults},dates=[],editing='',ready=false;
 const named={amp:'&',quot:'"',apos:"'",lt:'<',gt:'>',nbsp:' ',lsquo:'‘',rsquo:'’',ldquo:'“',rdquo:'”',ndash:'–',mdash:'—',hellip:'…'};
 function headline(value){
@@ -63,17 +63,23 @@ function row(raw,type,date,url,extra={}){
   return {title,type,timestamp,day:dayOf(timestamp),url,publisher,search,...labels,...extra};
 }
 function aiNews(x){
-  if(!x||x.type!=='ai_news'||x.visibility!=='public'||x.evidence!=='corroborating_headline_metadata'||!Array.isArray(x.sources)||x.sources.length<2)return null;
+  if(!x||x.type!=='ai_news'||x.visibility!=='public'||!['corroborating_headline_metadata','source_review_v2'].includes(x.evidence)||!Array.isArray(x.sources)||x.sources.length<2)return null;
   const path=samePath(x.share,/^\/ai-news\/[a-f0-9]{24}\.html$/);
   if(!path||!subjects.includes(x.category)||!Array.isArray(x.countries)||!x.countries.every(c=>byCode.has(c)))return null;
   const labels={countries:x.countries,regions:[...new Set(x.countries.flatMap(c=>byCode.get(c).regions))],subjects:[x.category]};
-  return row({...x,publisher:'PTD Today'},'news',x.published_at,path,labels);
+  return row({...x,publisher:'PTD Today'},x.evidence==='source_review_v2'?'news':'intelligence',x.published_at,path,{...labels,archiveKind:x.evidence==='source_review_v2'?'':'earlier brief'});
 }
 function scenario(x){
   const id=str(x.development_id||x.id);
   return /^dev_[A-Za-z0-9_-]+$/.test(id)?row(x,'intelligence',x.created_at,'/articles/'+id+'.html'):null;
 }
+function archived(x){
+  const path=samePath(x.url,/^\/(?:articles|ai|ai-news)\/[\w-]+\.html$/);
+  if(!path||!x.created_at)return null;
+  return row(x,'intelligence',x.created_at.includes('T')?x.created_at:x.created_at+'T12:00:00',path,{...classify(x),archiveKind:x.archive_kind||'scenario',dateOnly:!x.created_at.includes('T')});
+}
 function video(x){
+  if(!window.PTDVideoPolicy?.eligible(x))return null;
   const id=str(x.id);
   return /^[A-Za-z0-9_-]+$/.test(id)?row(x,'media',x.published_at,'/media/'+id+'.html',{source:str(x.url)&&external(x.url)?.href}):null;
 }
@@ -97,7 +103,7 @@ function unique(items){
   return [...seen.values()].sort((a,b)=>b.timestamp-a.timestamp||a.order-b.order);
 }
 function match(x,ignore=''){
-  if(lane==='all'?!['news','intelligence'].includes(x.type):x.type!==lane)return false;
+  if((lane==='all'?'news':lane)!==x.type)return false;
   if(ignore!=='region'&&filters.region&&!x.regions.includes(filters.region))return false;
   if(ignore!=='region'&&ignore!=='country'&&filters.country&&!x.countries.includes(filters.country))return false;
   if(ignore!=='subject'&&filters.subject&&!x.subjects.includes(filters.subject))return false;
@@ -166,8 +172,8 @@ function dateHeader(day){
 function makeHeadline(x,i){
   const r=el('div','ptd-row'+(i%2?' right':''));
   const a=el('a','ptd-headline');a.href=x.url;
-  const label=['news','intelligence'].includes(x.type)?kinds[x.type]+' · '+(filters.subject||x.subjects[0]):kinds[x.type];
-  const detail=[displayPublisher(x.publisher)||x.regions[0],(x.indexed?'Indexed ':'')+clock.format(x.timestamp)].filter(Boolean);
+  const label=['news','intelligence'].includes(x.type)?(x.archiveKind==='earlier brief'?'Earlier AI brief':kinds[x.type])+' · '+(filters.subject||x.subjects[0]):kinds[x.type];
+  const detail=[displayPublisher(x.publisher)||x.regions[0],x.dateOnly?'':(x.indexed?'Indexed ':'')+clock.format(x.timestamp)].filter(Boolean);
   const meta=el('small');
   meta.append(el('span','ptd-kind',label),document.createTextNode(' · '+detail.join(' · ')));
   a.append(el('strong','',x.title),meta);r.append(a);return r;
@@ -198,7 +204,7 @@ function restore(){
   if((f.region&&!regions.includes(f.region))||(f.country&&!byCode.has(f.country))||
     (f.subject&&!subjects.includes(f.subject))||(f.day&&!/^\d{4}-\d{2}-\d{2}$/.test(f.day)))return 0;
   filters={region:str(f.region),country:str(f.country),subject:str(f.subject),query:str(f.query),day:str(f.day)};
-  lane=saved.lane;
+  lane=saved.lane==='all'?'news':saved.lane;
   limit=Number.isInteger(saved.limit)?Math.max(60,Math.min(saved.limit,all.length)):60;
   return Number.isFinite(saved.y)?Math.max(0,saved.y):0;
 }
@@ -217,7 +223,7 @@ function render(keep=false){
     groups.set(day,s);rail.append(s);return s;
   }
   if(showToday)section(today).append(el('p','ptd-empty ptd-empty-today',
-    active.length?'No entries yet today. Latest available entries below.':lane==='news'?'No AI news briefs published yet. Check Intelligence for separate AI scenarios.':'No entries available right now.'));
+    active.length?'No entries yet today. Latest available entries below.':lane==='news'?'No source-reviewed news published yet. Historical AI content is in Archive.':'No entries available right now.'));
   let position=0;
   for(const x of active.slice(0,limit)){
     if(!groups.has(x.day)){section(x.day);position=0;}
@@ -236,7 +242,7 @@ function render(keep=false){
   const status=[filters.query,filters.day?'Through '+nice(filters.day):'',
     isFiltered?active.length+(active.length===1?' entry':' entries'):'',
     worldFailed&&['all','news'].includes(lane)?'AI news feed not available yet':'',failed?'Some feeds unavailable':''];
-  $('filterStatus').textContent=status.filter(Boolean).join(' · ');
+  $('filterStatus').textContent=[lane==='intelligence'?'Historical AI content — not current news': '',...status].filter(Boolean).join(' · ');
   document.querySelectorAll('[data-lane]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.lane===lane)));
   if(!keep){scrollTo(0,0);dateHeader(dates[0]||filters.day||today);}
   else dateHeader(selected);
@@ -266,7 +272,7 @@ document.querySelectorAll('.ptd-dialog').forEach(d=>{
 });
 $('goToday').onclick=()=>{$('oneTouchMenu').close();filters.day='';limit=60;render();};
 $('shareHome').onclick=()=>{$('oneTouchMenu').close();window.PTDPublic.share('PTD Today — AI-powered global news and intelligence','https://ptdtoday.com/');};
-$('combined').onclick=()=>{$('oneTouchMenu').close();lane='all';limit=60;render();};
+$('combined').onclick=()=>{$('oneTouchMenu').close();lane='intelligence';limit=60;render();};
 $('openFilters').onclick=()=>{
   $('oneTouchMenu').close();$('search').value=filters.query;$('dateFilter').value=filters.day;
   $('dateFilter').max=today;$('filterDialog').showModal();
@@ -290,9 +296,9 @@ addEventListener('scroll',()=>{
   });
 },{passive:true});
 (async()=>{
-  const [brief,media,editorial,qa,history,news]=await Promise.all([
+  const [brief,media,editorial,qa,history,news,archive]=await Promise.all([
     read('/briefs/daily-ai.json'),read('/data/media.json'),read('/data/cosmos-public-timeline.json'),
-    read('/data/cosmos-openai-qa-timeline.json'),read('/data/ptd-timeline-history.json'),read('/data/ptd-ai-news.json',true)
+    read('/data/cosmos-openai-qa-timeline.json'),read('/data/ptd-timeline-history.json'),read('/data/ptd-ai-news.json',true),read('/data/ptd-archive-index.json')
   ]);
   if(news?.version!==1||news?.public_only!==true||!Array.isArray(news?.items))worldFailed=true;
   const valid=d=>list(d).filter(x=>x&&typeof x==='object');
@@ -301,7 +307,7 @@ addEventListener('scroll',()=>{
     ...valid(brief).map(scenario),
     ...valid(qa).filter(()=>qa.public_only===true).map(x=>question(x,'openai_verified_stackexchange')),
     ...valid(editorial).filter(()=>editorial.public_only===true).map(x=>question(x,'ptdtoday_approved')),
-    ...valid(media).map(video),...valid(history).map(scenario)
+    ...valid(media).map(video),...valid(archive).map(archived),...valid(history).map(scenario)
   ]);
   const y=restore();
   ready=true;render();

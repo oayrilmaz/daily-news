@@ -380,6 +380,15 @@ async function main() {
     .filter(item => item?.enabled !== false)
     .filter(isDue)
     .map(validateItem)
+    .filter(item => {
+      const path = new URL(item.source_url).pathname;
+      if (/^\/(?:articles|ai|map-share|outlook-share|summary-share|explore)\//.test(path) || ['/intelligence.html','/room.html','/cosmos-original-home.html'].includes(path)) return false;
+      if (path.startsWith('/ai-news/')) {
+        const feed = loadJson('data/ptd-ai-news.json', {items:[]});
+        return feed.items?.some(x=>x.share===path && x.evidence==='source_review_v2');
+      }
+      return true;
+    })
     .sort((a, b) => String(a.not_before || a.created_at || "").localeCompare(String(b.not_before || b.created_at || "")));
 
   const dailyRemaining = {

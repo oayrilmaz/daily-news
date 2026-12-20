@@ -22,29 +22,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Offline publication tests
-        run: |
-          python3 scripts/test_ptd_world.py
-          node --test scripts/ptd_ai_news.test.mjs
-      - name: Research and generate original AI news briefs
+      - name: Test source provenance and editorial gate (no API calls)
+        run: node --test scripts/ptd_verified_news.test.mjs
+      - name: Research real events and independently review source evidence
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          PTD_AI_NEWS_MODEL: ${{ vars.PTD_AI_NEWS_MODEL || 'gpt-6.1-terra' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 scripts/ptd_world_sources.py | node scripts/ptd_ai_news.mjs
-          test -s data/ptd-ai-news.json
-      - name: Commit only approved AI news and story pages
+          PTD_VERIFIED_NEWS_MODEL: ${{ vars.PTD_VERIFIED_NEWS_MODEL || 'gpt-6.3-astra' }}
+        run: node scripts/ptd_verified_news.mjs
+      - name: Commit only approved news and story pages
         id: publish
         shell: bash
         run: |
           set -euo pipefail
-          git add -- data/ptd-ai-news.json ai-news/
+          git add -- data/ptd-ai-news.json ai-news/ sitemap-ptd-news.xml
           if git diff --cached --quiet; then exit 0; fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'Publish original PTD Today AI news briefs'
+          git commit -m 'Publish source-reviewed PTD Today AI news'
           for attempt in 1 2 3; do
             if git push origin HEAD:main; then
               echo 'changed=true' >> "$GITHUB_OUTPUT"
