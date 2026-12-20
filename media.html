@@ -324,6 +324,7 @@
 <meta name="twitter:image" content="https://ptdtoday.com/assets/ptd-share-v3.png">
 <meta name="twitter:image:alt" content="PTD Today — AI-powered global news and intelligence">
 <!-- /PTD-OWNED-SHARE-V3 -->
+<script src="/assets/ptd-video-policy.js?v=1"></script>
 </head>
 
 <body>
@@ -599,7 +600,7 @@
         payload.disclaimer ||
         "Informational only — AI-generated summaries; may contain errors. Verify with the original video.";
 
-      const all = Array.isArray(payload.items) ? payload.items : [];
+      const all = Array.isArray(payload.items) ? payload.items.filter(x=>window.PTDVideoPolicy?.eligible(x)) : [];
 
       // mode filter first
       const modeFiltered = filterByMode(all);
