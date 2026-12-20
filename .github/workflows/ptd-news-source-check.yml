@@ -1,0 +1,58 @@
+name: PTD Today - Source access check (no OpenAI)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ptd-news-source-check.yml'
+      - 'scripts/ptd_verified_news.mjs'
+      - 'scripts/ptd_verified_news.test.mjs'
+      - 'scripts/ptd_source_pages.py'
+      - 'scripts/test_ptd_source_pages.py'
+permissions:
+  contents: read
+concurrency:
+  group: ptd-source-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test publishing rules against offline examples
+        run: node --test scripts/ptd_verified_news.test.mjs
+      - name: Check public page access without generating stories
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import {fetchSourcePages} from './scripts/ptd_verified_news.mjs';
+          // Fixed historical pages strictly for access checks. No feed or model calls.
+          const examples = [
+            {published:'2025-03-18',url:'https://www.nasa.gov/news-release/welcome-home-nasas-spacex-crew-9-back-on-earth-after-science-mission/'},
+            {published:'2025-01-23',url:'https://www.who.int/news/item/23-01-2025-georgia-certified-malaria-free-by-who'},
+            {published:'2025-06-10',url:'https://www.worldbank.org/en/news/press-release/2025/06/10/global-economic-prospects-june-2025-press-release'}
+          ];
+          const pages = fetchSourcePages(examples);
+          let read = 0;
+          for (const ref of examples) {
+            const p = pages.find(row=>row.url===ref.url);
+            const ok = p?.status==='read' && p.date===ref.published && p.lines?.length>=2;
+            console.log(new URL(ref.url).hostname+' — '+(ok?'read':(p?.status||'no result')));
+            if(ok) read++;
+          }
+          console.log(read+'/3 public test pages read directly. No articles generated.');
+          if(read===0){
+            console.log('::error::No complete page reads. Inspect the three statuses before merging.');
+            process.exitCode=1;
+          }else if(read<2){
+            console.log('::warning::Only one sample was readable. Real news still needs at least two independent sources.');
+          }
+          JS
