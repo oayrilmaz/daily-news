@@ -3,9 +3,11 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '37 0,8,16 * * *'
+    - cron: '17 4,12,20 * * *'
 permissions:
   contents: write
   pages: write
+  actions: read
 concurrency:
   group: ptd-ai-news-and-share
   cancel-in-progress: false
@@ -19,33 +21,52 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+      - name: Skip duplicate or expired scheduled publishing windows
+        id: window
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/ptd_slot.py
       - uses: actions/setup-node@v4
+        if: steps.window.outputs.publish == 'true'
         with:
           node-version: '24'
       - name: Test source provenance and editorial gate (no API calls)
-        run: node --test scripts/ptd_verified_news.test.mjs
+        if: steps.window.outputs.publish == 'true'
+        run: |
+          node --test scripts/ptd_verified_news.test.mjs scripts/ptd_audit.test.mjs
+          node scripts/ptd_audit.mjs ongoing
+          python3 -I -B scripts/test_ptd_release.py
       - name: Research real events and independently review source evidence
+        if: steps.window.outputs.publish == 'true'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           PTD_VERIFIED_NEWS_MODEL: ${{ vars.PTD_VERIFIED_NEWS_MODEL || 'gpt-6.3-astra' }}
         run: node scripts/ptd_verified_news.mjs
       - name: Commit only approved news and story pages
+        if: steps.window.outputs.publish == 'true'
         id: publish
         shell: bash
         run: |
           set -euo pipefail
-          git add -- data/ptd-ai-news.json ai-news/ sitemap-ptd-news.xml
+          python3 -I -B scripts/test_ptd_release.py
+          node scripts/ptd_audit.mjs ongoing
+          git add -- data/ptd-ai-news.json sitemap-ptd-news.xml
+          if [ -d ai-news ]; then git add -- ai-news/; fi
           if git diff --cached --quiet; then exit 0; fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          count=$(git diff --cached --diff-filter=A --name-only -- 'ai-news/*.html' | wc -l)
           git commit -m 'Publish source-reviewed PTD Today AI news'
           for attempt in 1 2 3; do
             if git push origin HEAD:main; then
+              echo "Published $count original PTD Today news briefs." >> "$GITHUB_STEP_SUMMARY"
               echo 'changed=true' >> "$GITHUB_OUTPUT"
               exit 0
             fi
             git fetch origin main
             git rebase origin/main
+            node scripts/ptd_audit.mjs ongoing
+            python3 -I -B scripts/test_ptd_release.py
           done
           exit 1
       - name: Request GitHub Pages build
@@ -53,3 +74,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent
+
+      - name: Explain a held edition
+        if: failure()
+        run: echo "Publishing stopped. Check the failed step. A failed editorial review leaves the previous edition in place. A Pages failure can occur after a successful commit." >> "$GITHUB_STEP_SUMMARY"

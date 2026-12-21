@@ -15,12 +15,9 @@ function shareDialog(title=shareTitle(),url=permalink()){
  const heading=el('p','ptd-share-title',title);const input=el('input');input.value=dest.href;input.readOnly=true;input.setAttribute('aria-label','Article link');const buttons=el('div','ptd-share-actions'),status=el('p','ptd-status');status.setAttribute('role','status');
  function action(label,fn,primary=false){const b=el('button','ptd-btn'+(primary?' primary':''),label);b.type='button';b.onclick=fn;buttons.append(b);}
  function link(label,address){const a=el('a','ptd-btn',label);a.href=address;a.target='_blank';a.rel='noopener noreferrer';buttons.append(a);}
- async function copy(){try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(dest.href);}else{input.select();if(!document.execCommand('copy'))throw Error();}status.textContent='Link copied.';return true;}catch{input.focus();input.select();status.textContent='Select and copy the link above.';return false;}}
+ async function copy(){try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(dest.href);}else{input.select();if(!document.execCommand('copy'))throw Error();}status.textContent='Link copied.';void window.PTDHistory?.record('share',dest.pathname,title);return true;}catch{input.focus();input.select();status.textContent='Select and copy the link above.';return false;}}
  action('Copy link',copy,true);
- if(navigator.share)action('Share with…',async()=>{try{await navigator.share({title,url:dest.href});}catch(e){if(e.name!=='AbortError')status.textContent='Device sharing unavailable. Use Copy link.';}});
- link('LinkedIn','https://www.linkedin.com/sharing/share-offsite/?url='+encodeURIComponent(dest.href));
- link('X','https://twitter.com/intent/tweet?text='+encodeURIComponent(title)+'&url='+encodeURIComponent(dest.href));
- link('WhatsApp','https://wa.me/?text='+encodeURIComponent(title+' '+dest.href));
+ if(navigator.share)action('Share with…',async()=>{try{await navigator.share({title,url:dest.href});void window.PTDHistory?.record('share',dest.pathname,title);}catch(e){if(e.name!=='AbortError')status.textContent='Device sharing unavailable. Use Copy link.';}});
  const mail=el('a','ptd-btn','Email');mail.href='mailto:?subject='+encodeURIComponent(title)+'&body='+encodeURIComponent(dest.href);buttons.append(mail);
  action('PASSKOD',async()=>{const ok=await copy();if(ok){status.textContent='Link copied. Open PASSKOD and paste it into a moment.';const a=el('a','ptd-btn','Open PASSKOD ↗');a.href='https://passkod.com/';a.target='_blank';a.rel='noopener';status.append(document.createElement('br'),a);}});
  inner.append(top,heading,input,buttons,status);dialog.append(inner);document.body.append(dialog);dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close()});dialog.addEventListener('close',()=>dialog.remove());dialog.showModal();
@@ -41,7 +38,6 @@ function initLegacy(){const type=document.documentElement.dataset.ptdSurface;if(
   const h=[...document.querySelectorAll('h1')].find(n=>!n.classList.contains('brand')&&!n.closest('header')&&!n.closest('.mast'))||document.querySelector('main h1,article h1');
   if(h){const b=el('button','ptd-btn ptd-article-share','Share article');b.type='button';b.onclick=()=>shareDialog();h.insertAdjacentElement('afterend',b);
     for(const old of document.querySelectorAll(selectors)){if(/^Share(?: this| article| video| story| question| link)?$/i.test(old.textContent.trim()))old.classList.add('ptd-old-share');}
-    if(location.pathname.startsWith('/s/'))fetch('/data/ptd-news-links.json',{credentials:'omit',cache:'no-cache'}).then(r=>r.ok?r.json():{}).then(map=>{const current=location.pathname.replace(/index\.html$/,'');const item=Object.values(map).find(x=>x.share===current);if(item){const bits=[item.publisher,item.category,item.published&&new Date(item.published).toLocaleString()].filter(Boolean);if(bits.length)h.insertAdjacentElement('beforebegin',el('p','ptd-source-meta',bits.join(' · ')));}}).catch(()=>{});
     for(const old of document.querySelectorAll('a[href="/"]')){if(/back to ptd today/i.test(old.textContent))old.classList.add('ptd-old-share');}
     for(const img of document.querySelectorAll('img')){const hide=()=>img.classList.add('ptd-image-failed');img.addEventListener('error',hide,{once:true});if(img.complete&&!img.naturalWidth)hide();}
   }

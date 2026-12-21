@@ -1,0 +1,63 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdirSync,mkdtempSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {audit} from './ptd_audit.mjs';
+import {page as article,generate} from './ptd_verified_news.mjs';
+import {page as video,run as refresh,select} from './ptd_global_videos.mjs';
+
+function example(t){
+ const root=mkdtempSync(join(tmpdir(),'ptd-audit-test-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ for (const d of ['data','ai-news','media']) mkdirSync(join(root,d));
+ const put=(file,v)=>writeFileSync(join(root,file),typeof v==='string'?v:JSON.stringify(v));
+ const now=Date.now(),time=new Date(now).toISOString();
+ const n={id:'a'.repeat(24),title:'A new library opens in the centre of Lyon',summary:'The library has a new public reading room and a space where students can meet for research.',
+    event_date:time.slice(0,10),place:'Lyon, France',category:'Education',countries:['FR'],published_at:time,why_it_matters:'',
+    publisher:'PTD Today',type:'ai_news',visibility:'public',evidence:'source_review_v2',edition:'ptd_original_v1'};
+ n.share='/ai-news/'+n.id+'.html';n.paragraphs=[{text:n.summary}];
+ const [v]=select([{id:'1234567890x',title:'US inflation figures released',channel:'BBC News',channel_id:'UC16niRr50-MSBwiO3YDb3RA',group:'news',url:'https://www.youtube.com/watch?v=1234567890x',published_at:time,verified_at:time,min_views_met:1000}],now);
+ const news={version:1,public_only:true,edition:n.edition,items:[n]};
+ const videos={version:1,public_only:true,items:[v]};
+ put('data/ptd-ai-news.json',news);put('data/ptd-videos.json',videos);
+ put(n.share.slice(1),article(n));put(v.share.slice(1),video(v));
+ put('sitemap-ptd-news.xml','<urlset><url><loc>https://ptdtoday.com'+n.share+'</loc></url></urlset>');
+ return {root,now,n,v,news,videos,put};
+}
+test('both feeds are required, and stale editions cannot launch',t=>{
+ const {root,now,news,videos,put,v}=example(t);
+ assert.deepEqual(audit(root,'preview',now),{articles:1,videos:1});
+ assert.deepEqual(v.countries,['US']);
+ assert.throws(()=>audit(root,'launch',now+86400000));
+ assert.doesNotThrow(()=>audit(root,'ongoing',now+86400000));
+ put('data/ptd-videos.json',{...videos,items:[]});
+ assert.throws(()=>audit(root),/No approved videos/);
+ put('data/ptd-videos.json',videos);put('data/ptd-ai-news.json',{...news,items:[]});
+ assert.throws(()=>audit(root),/No approved ai-news/);
+});
+test('reject modified pages, unlisted pages, incorrect sitemap and legacy credits',t=>{
+ const {root,n,v,put,news}=example(t);
+ put(n.share.slice(1),'other');assert.throws(()=>audit(root),/Article/);
+ put(n.share.slice(1),article(n));
+ put(v.share.slice(1),'other');assert.throws(()=>audit(root),/Video/);
+ put(v.share.slice(1),video(v));
+ put('media/old.html','other');assert.throws(()=>audit(root),/Unlisted/);
+ rmSync(join(root,'media/old.html'));
+ put('sitemap-ptd-news.xml','<urlset/>');assert.throws(()=>audit(root),/Sitemap/);
+ n.title='According to another publisher';put('data/ptd-ai-news.json',news);assert.throws(()=>audit(root),/news/);
+});
+test('zero usable sources and a YouTube interruption preserve both previous feeds and their pages',async t=>{
+ const {root,n,v}=example(t);
+ const saved=()=>['data/ptd-videos.json','data/ptd-ai-news.json','sitemap-ptd-news.xml',n.share.slice(1),v.share.slice(1)].map(f=>readFileSync(join(root,f),'utf8'));
+ const before=saved();
+ let calls=0;
+ await assert.rejects(generate(root,Date.now(),()=>{calls++},()=>({pages:[],pairs:[],sites:[],checked:0})),/No usable pair/);
+ assert.equal(calls,0);
+ const savedKey=process.env.YOUTUBE_API_KEY;
+ t.after(()=>{if(savedKey===undefined)delete process.env.YOUTUBE_API_KEY;else process.env.YOUTUBE_API_KEY=savedKey;});
+ process.env.YOUTUBE_API_KEY='offline-placeholder';
+ t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:503}));
+ await assert.rejects(refresh(root),/Incomplete YouTube/);
+ assert.deepEqual(saved(),before);audit(root);
+});

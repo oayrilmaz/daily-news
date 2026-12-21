@@ -2,113 +2,45 @@
 (() => {
 'use strict';
 const $ = id => document.getElementById(id);
-const {el,external}=window.PTDPublic;
-const params = new URLSearchParams(location.search);
-if (['summary','map','outlook','focus','country'].some(k=>params.has(k))) {
-  location.replace('/intelligence.html'+location.search+location.hash);return;
-}
-if (/^#[A-Za-z0-9_-]{5,160}$/.test(location.hash)) {
-  location.replace('/cosmos-original-home.html'+location.hash);return;
-}
-const {classify,byCode,regions,countries,subjects,normalize,displayPublisher}=window.PTDCatalog;
-const list=d=>Array.isArray(d)?d:Array.isArray(d?.items)?d.items:[];
+const {el}=window.PTDPublic;
+const {byCode,regions,countries,subjects,normalize}=window.PTDCatalog;
 const str=v=>typeof v==='string'?v.trim():'';
-const samePath=(value,pattern)=>{
-  if(!value)return '';
-  const u=external(value);
-  return u&&(u.origin===location.origin||u.hostname==='ptdtoday.com')&&!u.search&&!u.hash&&pattern.test(u.pathname)?u.pathname:'';
-};
 function dayOf(date){
   const d=new Date(date);
   return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 }
-const today=dayOf(Date.now());
+let today=dayOf(Date.now());
 const nice=day=>new Date(day+'T12:00:00').toLocaleDateString(undefined,{month:'long',day:'numeric',year:'numeric'});
 const clock=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
 const groups=new Map();
 const defaults={query:'',region:'',country:'',subject:'',day:''};
-const kinds={news:'AI News',media:'Video',intelligence:'Archived scenario',questions:'COSMOS Q&A'};
 const filterNames={region:'Region',country:'Country',subject:'Topic'};
 const unselected={region:'Global',country:'All countries',subject:'All topics'};
-let all=[],active=[],lane='news',limit=60,selected=today,failed=0,worldFailed=false;
+let all=[],active=[],lane='news',limit=60,selected=today,worldFailed=false;
 let filters={...defaults},dates=[],editing='',ready=false;
-const named={amp:'&',quot:'"',apos:"'",lt:'<',gt:'>',nbsp:' ',lsquo:'‘',rsquo:'’',ldquo:'“',rdquo:'”',ndash:'–',mdash:'—',hellip:'…'};
-function headline(value){
-  // Decode publisher punctuation without interpreting HTML.
-  return str(value).replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi,(token,key)=>{
-    if(key[0]!=='#')return Object.hasOwn(named,key)?named[key]:token;
-    const n=key[1].toLowerCase()==='x'?parseInt(key.slice(2),16):Number(key.slice(1));
-    return n>=32&&n<=0x10ffff&&!(n>=0xd800&&n<=0xdfff)?String.fromCodePoint(n):token;
-  });
-}
-async function read(path,world=false){
-  try{
-    const r=await fetch(path,{cache:'no-cache',credentials:'omit'});
-    if(!r.ok)throw Error();
-    return await r.json();
-  }catch{
-    if(world)worldFailed=true;else failed++;
-    return null;
-  }
-}
-function row(raw,type,date,url,extra={}){
-  const title=headline(raw.title||raw.question);
-  const timestamp=Date.parse(date);
-  if(!title||!url||!Number.isFinite(timestamp)||timestamp>Date.now()+300000)return null;
-  const publisher=str(raw.publisher||raw.channel);
-  const labels=extra.subjects?extra:classify({...raw,title});
-  const summary=str(raw.summary||raw.short_answer||raw.lede||raw.ai?.summary);
-  const search=[title,publisher,displayPublisher(publisher),raw.category,summary,...labels.regions,...labels.subjects,
-    ...labels.countries.map(key=>byCode.get(key).name)].join(' ').toLocaleLowerCase();
-  return {title,type,timestamp,day:dayOf(timestamp),url,publisher,search,...labels,...extra};
-}
+let newsRows=[],videoRows=[],myRows=[],historyItems=[],historyMore=false,historyEnabled=false,historyError='',historySeq=0,historyBusy=false,openPanel=null,videoFailed=false;
+const H=window.PTDHistory;let publicFilters=null,mineFilters={...defaults};
+const activityLabels={article:'Article opened',video:'Video opened',question:'AI question',discovery:'Discovery opened',search:'Search',like:'Liked',comment:'Commented',share:'Shared link'};
+// A stale cache, bookmark or old session must never restore an imported lane.
 function aiNews(x){
-  if(!x||x.type!=='ai_news'||x.visibility!=='public'||!['corroborating_headline_metadata','source_review_v2'].includes(x.evidence)||!Array.isArray(x.sources)||x.sources.length<2)return null;
-  const path=samePath(x.share,/^\/ai-news\/[a-f0-9]{24}\.html$/);
-  if(!path||!subjects.includes(x.category)||!Array.isArray(x.countries)||!x.countries.every(c=>byCode.has(c)))return null;
-  const labels={countries:x.countries,regions:[...new Set(x.countries.flatMap(c=>byCode.get(c).regions))],subjects:[x.category]};
-  return row({...x,publisher:'PTD Today'},x.evidence==='source_review_v2'?'news':'intelligence',x.published_at,path,{...labels,archiveKind:x.evidence==='source_review_v2'?'':'earlier brief'});
-}
-function scenario(x){
-  const id=str(x.development_id||x.id);
-  return /^dev_[A-Za-z0-9_-]+$/.test(id)?row(x,'intelligence',x.created_at,'/articles/'+id+'.html'):null;
-}
-function archived(x){
-  const path=samePath(x.url,/^\/(?:articles|ai|ai-news)\/[\w-]+\.html$/);
-  if(!path||!x.created_at)return null;
-  return row(x,'intelligence',x.created_at.includes('T')?x.created_at:x.created_at+'T12:00:00',path,{...classify(x),archiveKind:x.archive_kind||'scenario',dateOnly:!x.created_at.includes('T')});
-}
-function video(x){
-  if(!window.PTDVideoPolicy?.eligible(x))return null;
-  const id=str(x.id);
-  return /^[A-Za-z0-9_-]+$/.test(id)?row(x,'media',x.published_at,'/media/'+id+'.html',{source:str(x.url)&&external(x.url)?.href}):null;
-}
-function question(x,source){
-  if(x.visibility!=='public'||x.type!=='cosmos_editorial_question'||x.source!==source)return null;
-  const path=samePath(x.url||x.public_url,/^\/q\/(?:trends\/global-|realqa-)[a-z0-9-]+\.html$/);
-  return row(x,'questions',x.published_at,path);
-}
-function unique(items){
-  const seen=new Map(),counts=new Map();
-  for(const x of items.filter(Boolean)){
-    const key=x.source||x.url;
-    if(seen.has(key))continue;
-    // Every report in a GDELT batch has the same time. Alternate the
-    // publishers within that time, keeping all other timestamps in order.
-    const batch=x.timestamp+'|'+x.publisher;
-    x.order=x.indexed?(counts.get(batch)||0):0;
-    if(x.indexed)counts.set(batch,x.order+1);
-    seen.set(key,x);
-  }
-  return [...seen.values()].sort((a,b)=>b.timestamp-a.timestamp||a.order-b.order);
+  if(!x || x.edition!=='ptd_original_v1' || x.publisher!=='PTD Today' ||
+     x.type!=='ai_news' || x.visibility!=='public' || x.evidence!=='source_review_v2' ||
+     !/^[a-f0-9]{24}$/.test(x.id) || x.share!=='/ai-news/'+x.id+'.html' ||
+     x.sources!==undefined || x.url!==undefined || !subjects.includes(x.category) ||
+     !Array.isArray(x.countries)||!x.countries.every(c=>byCode.has(c)))return null;
+  const title=str(x.title),timestamp=Date.parse(x.published_at);
+  if(!title||!Number.isFinite(timestamp)||timestamp>Date.now()+300000)return null;
+  const countries=x.countries, regions=[...new Set(countries.flatMap(c=>byCode.get(c).regions))];
+  const search=[title,x.place,x.category,x.summary,...regions,...countries.map(c=>byCode.get(c).name)]
+    .join(' ').toLocaleLowerCase();
+  return {title,timestamp,day:dayOf(timestamp),url:x.share,search,countries,regions,subjects:[x.category],kind:'article',item:x};
 }
 function match(x,ignore=''){
-  if((lane==='all'?'news':lane)!==x.type)return false;
   if(ignore!=='region'&&filters.region&&!x.regions.includes(filters.region))return false;
   if(ignore!=='region'&&ignore!=='country'&&filters.country&&!x.countries.includes(filters.country))return false;
   if(ignore!=='subject'&&filters.subject&&!x.subjects.includes(filters.subject))return false;
   if(filters.query&&!x.search.includes(filters.query.toLocaleLowerCase()))return false;
-  return !filters.day||x.day<=filters.day;
+  return !filters.day||x.day===filters.day;
 }
 function selectorLabels(){
   for(const key of Object.keys(filterNames)){
@@ -169,21 +101,66 @@ function dateHeader(day){
   $('olderDay').disabled=i<0||i>=dates.length-1;
   $('newerDay').disabled=i<=0;
 }
-function makeHeadline(x,i){
-  const r=el('div','ptd-row'+(i%2?' right':''));
-  const a=el('a','ptd-headline');a.href=x.url;
-  const label=['news','intelligence'].includes(x.type)?(x.archiveKind==='earlier brief'?'Earlier AI brief':kinds[x.type])+' · '+(filters.subject||x.subjects[0]):kinds[x.type];
-  const detail=[displayPublisher(x.publisher)||x.regions[0],x.dateOnly?'':(x.indexed?'Indexed ':'')+clock.format(x.timestamp)].filter(Boolean);
-  const meta=el('small');
-  meta.append(el('span','ptd-kind',label),document.createTextNode(' · '+detail.join(' · ')));
-  a.append(el('strong','',x.title),meta);r.append(a);return r;
+function videoRow(x){
+  if(!window.PTDVideo?.eligible(x)||!subjects.includes(x.category)||!Array.isArray(x.countries)||!x.countries.every(c=>byCode.has(c)))return null;
+  const timestamp=Date.parse(x.published_at);if(!Number.isFinite(timestamp)||timestamp>Date.now()+300000)return null;
+  const countries=x.countries,regions=[...new Set(countries.flatMap(c=>byCode.get(c).regions))];
+  return {kind:'video',title:x.title,timestamp,day:dayOf(timestamp),url:x.share,search:[x.title,x.channel,x.category,...regions,...countries.map(c=>byCode.get(c).name)].join(' ').toLowerCase(),countries,regions,subjects:[x.category],item:x};
 }
+function historyRow(x){
+  const timestamp=Date.parse(x.created_at);if(!Number.isFinite(timestamp)||!activityLabels[x.kind])return null;
+  const countries=(x.countries||[]).filter(c=>byCode.has(c)),regions=[...new Set(countries.flatMap(c=>byCode.get(c).regions))];
+  const subjectsHere=subjects.includes(x.category)?[x.category]:[];
+  return {kind:x.kind,title:str(x.title),timestamp,day:dayOf(timestamp),url:x.ref?.startsWith('/')?x.ref:'#',search:[x.title,x.category,activityLabels[x.kind],...regions,...countries.map(c=>byCode.get(c).name)].join(' ').toLowerCase(),countries,regions,subjects:subjectsHere,history:x};
+}
+function button(label,fn,cls='ptd-btn'){const b=el('button',cls,label);b.type='button';b.onclick=fn;return b;}
+function closeReader(focus=false){if(!openPanel)return;const {panel,anchor}=openPanel;openPanel=null;document.body.classList.remove('ptd-reading-inline');panel.remove();anchor.setAttribute('aria-expanded','false');if(focus&&anchor.isConnected)anchor.focus({preventScroll:true});}
+async function openEntry(x,row,a){
+ if(openPanel?.anchor===a){closeReader(true);return;}closeReader();
+ const panel=el('section','ptd-inline-reader');panel.tabIndex=-1;panel.setAttribute('aria-label',x.title);row.after(panel);openPanel={panel,anchor:a};document.body.classList.add('ptd-reading-inline');a.setAttribute('aria-expanded','true');panel.append(button('Close ×',()=>closeReader(true),'ptd-btn ptd-inline-close'));
+ panel.append(el('p','ptd-kicker',x.history?activityLabels[x.kind]:(x.kind==='video'?'VIDEOS':'AI NEWS')),el('h2','',x.title));
+ const item=x.item||[...newsRows,...videoRows].find(v=>v.url===x.url)?.item;
+ const current=()=>openPanel?.panel===panel&&panel.isConnected;
+ if(x.history&&['question','discovery'].includes(x.kind)){
+   const info=el('p','ptd-note','Loading your private answer…');panel.append(info);try{const result=await H.answer(x.history.ref);if(!current())return;const turns=Array.isArray(result.turns)?result.turns:[];if(!turns.length)throw Error('No saved answer found.');info.textContent='Only you can see this discovery.';for(const turn of turns){if(turn.question)panel.append(el('h3','',turn.question));panel.append(el('p','ptd-private-answer',String(turn.answer||turn.short_answer||'Answer unavailable.')));}}catch(e){if(current())info.textContent=e.message;}return;
+ }
+ if(x.history&&x.kind==='search'){panel.append(button('Search news again',()=>{setLane('news');filters.query=x.title;render();}));return;}
+ if(!item){panel.append(el('p','ptd-note','This publication is not in the current edition. It may have been retired.'));return;}
+ if(item.channel){panel.append(el('p','ptd-byline',item.channel+' · YouTube · '+item.category));const host=el('div');panel.append(host);window.PTDVideo.mount(host,item);}
+ else{panel.append(el('p','ptd-byline','PTD Today · '+new Date(item.published_at).toLocaleString()),el('p','ptd-note','Event: '+item.event_date+' · '+item.place));for(const p of item.paragraphs||[])panel.append(el('p','',p.text));if(item.why_it_matters)panel.append(el('h3','','Why it matters'),el('p','',item.why_it_matters));panel.append(el('p','ptd-note','AI-written brief. Facts checked against independent accounts by automated review.'));}
+ const link=el('a','ptd-btn','Permanent link');link.href=item.share;link.target='_blank';link.rel='noopener';panel.append(link);
+ if(item.channel)panel.append(button('Share',()=>window.PTDPublic.share(item.title,'https://ptdtoday.com'+item.share)));
+ else{const host=el('div');panel.append(host);window.PTDEngagement?.mount(host,item.share,item.title);}
+ void H?.record(item.channel?'video':'article',item.share,item.title,item.category,item.countries);
+ panel.focus({preventScroll:true});
+}
+function makeHeadline(x,i){
+ const r=el('div','ptd-row'+(i%2?' right':''));const a=el('a','ptd-headline');a.href=x.url;a.setAttribute('aria-expanded','false');
+ const label=x.history?activityLabels[x.kind]:(x.kind==='video'?'Video · '+x.subjects[0]:'AI News · '+x.subjects[0]);
+ const detail=[x.history?'Private':x.item?.channel||'PTD Today',clock.format(x.timestamp)];const meta=el('small');meta.append(el('span','ptd-kind',label),document.createTextNode(' · '+detail.join(' · ')));a.append(el('strong','',x.title),meta);r.append(a);
+ a.addEventListener('click',e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();void openEntry(x,r,a);});
+ if(x.history)r.append(button('Remove',async()=>{try{await H.change({action:'delete',id:x.history.id});await loadHistory();}catch(e){historyError=e.message;showHistoryTools();}},'ptd-history-delete'));
+ return r;
+}
+function showHistoryTools(){const host=$('historyTools');host.hidden=lane!=='mine';host.replaceChildren();if(lane!=='mine')return;
+ if(!H.token()){const a=el('a','','Sign in to use My Timeline');a.href='/cosmos-next.html?ptd=signin';host.append(a);return;}
+ host.append(el('p','',historyError|| (historyBusy?'Loading private activity…':historyEnabled?'Private · Recording is on':'Private · Recording is off. Enable it to save future reading and questions.')));
+ if(historyBusy||historyError){if(historyError)host.append(button('Try again',()=>loadHistory()));return;}
+ host.append(button(historyEnabled?'Pause recording':'Enable private history',async()=>{try{await H.change({action:'settings',enabled:!historyEnabled});await loadHistory();}catch(e){historyError=e.message;showHistoryTools();}}));
+ const privacy=el('a','','History privacy');privacy.href='/history-privacy.html';host.append(privacy);
+ host.append(button('Clear history',async()=>{if(!confirm('Delete all activity history and pause recording? Original COSMOS questions and public comments are not deleted.'))return;try{await H.change({action:'clear'});await loadHistory();}catch(e){historyError=e.message;showHistoryTools();}}));
+ if(historyMore)host.append(button('Load older activity',()=>loadHistory(true)));
+}
+async function loadHistory(more=false){const seq=++historySeq,t=H.token();historyBusy=!!t;historyError='';if(!more){historyItems=[];myRows=[];historyMore=false;historyEnabled=false;}if(lane==='mine'){all=myRows;render();}if(!t){historyBusy=false;showHistoryTools();return;}
+ try{const last=more?historyItems.at(-1):null;const x=await H.list({...(last?{before:last.created_at,before_id:last.id}:{}),...(filters.query?{q:filters.query}:{})});if(seq!==historySeq||t!==H.token())return;historyItems=more?[...historyItems,...x.items]:x.items;historyMore=x.more===true;historyEnabled=x.enabled===true;myRows=historyItems.map(historyRow).filter(Boolean);}catch(e){if(seq!==historySeq)return;historyError=e.message;}finally{if(seq===historySeq){historyBusy=false;if(lane==='mine'){all=myRows;render();}}}
+}
+function setLane(value){if((value==='mine' && !H?.available()) || !['news','videos','mine'].includes(value))return;closeReader();if(value==='mine'&&lane!=='mine'){publicFilters={...filters};filters={...mineFilters};}else if(lane==='mine'&&value!=='mine'){mineFilters={...filters};filters={...(publicFilters||defaults)};}lane=value;limit=60;document.querySelectorAll('[data-lane]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.lane===lane)));all=lane==='news'?newsRows:lane==='videos'?videoRows:myRows;render();if(lane==='mine')void loadHistory();}
 function reset(){
-  filters={...defaults};limit=60;render();
+  filters={...defaults};limit=60;render();if(lane==='mine')void loadHistory();
 }
 // A fresh visit always starts at Global. Only a return from the story just
 // opened in this tab should restore the reader's filters and scroll position.
-const returnKey='ptd-timeline-return-v3';
+const returnKey='ptd-timeline-return-v4';
 $('rail').addEventListener('click',event=>{
   const a=event.target.closest('a.ptd-headline');
   if(!a||event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
@@ -199,18 +176,17 @@ function restore(){
     sessionStorage.removeItem(returnKey);
     if(!saved&&last&&last.story===document.referrer&&Date.now()-last.at<3600000)saved=last;
   }catch{}
-  if(!saved||!['all',...Object.keys(kinds)].includes(saved.lane)||!saved.filters)return 0;
+  if(!saved||saved.lane!=='news'||!saved.filters)return 0;
   const f=saved.filters;
   if((f.region&&!regions.includes(f.region))||(f.country&&!byCode.has(f.country))||
     (f.subject&&!subjects.includes(f.subject))||(f.day&&!/^\d{4}-\d{2}-\d{2}$/.test(f.day)))return 0;
   filters={region:str(f.region),country:str(f.country),subject:str(f.subject),query:str(f.query),day:str(f.day)};
-  lane=saved.lane==='all'?'news':saved.lane;
   limit=Number.isInteger(saved.limit)?Math.max(60,Math.min(saved.limit,all.length)):60;
   return Number.isFinite(saved.y)?Math.max(0,saved.y):0;
 }
 function render(keep=false){
-  selectorLabels();
-  if(!ready)return;
+  selectorLabels();showHistoryTools();
+  if(!ready)return;closeReader();
   active=all.filter(x=>match(x));
   const rail=$('rail');rail.replaceChildren();groups.clear();
   const isFiltered=Object.values(filters).some(Boolean);
@@ -223,7 +199,7 @@ function render(keep=false){
     groups.set(day,s);rail.append(s);return s;
   }
   if(showToday)section(today).append(el('p','ptd-empty ptd-empty-today',
-    active.length?'No entries yet today. Latest available entries below.':lane==='news'?'No source-reviewed news published yet. Historical AI content is in Archive.':'No entries available right now.'));
+    lane==='mine'?(historyBusy?'Loading your private history…':active.length?'No activity today. Earlier activity appears below.':'Your private activity will appear here.'):(lane==='videos'?videoFailed&&!active.length?'Video verification unavailable.':active.length?'No new videos today. Earlier videos appear below.':'Eligible videos will appear after verification.':worldFailed&&!active.length?'Unable to load the news. Please try again shortly.':active.length?'No new briefs today. Earlier editions appear below.':'The next edition will appear here after review.')));
   let position=0;
   for(const x of active.slice(0,limit)){
     if(!groups.has(x.day)){section(x.day);position=0;}
@@ -239,11 +215,11 @@ function render(keep=false){
     b.onclick=()=>{const y=scrollY;limit+=60;render(true);scrollTo(0,y);};
     const more=el('div','ptd-more');more.append(b);rail.append(more);
   }
-  const status=[filters.query,filters.day?'Through '+nice(filters.day):'',
+  const status=[filters.query,filters.day?nice(filters.day):'',
     isFiltered?active.length+(active.length===1?' entry':' entries'):'',
-    worldFailed&&['all','news'].includes(lane)?'AI news feed not available yet':'',failed?'Some feeds unavailable':''];
-  $('filterStatus').textContent=[lane==='intelligence'?'Historical AI content — not current news': '',...status].filter(Boolean).join(' · ');
-  document.querySelectorAll('[data-lane]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.lane===lane)));
+    lane==='news'&&worldFailed&&active.length?'Showing the last available edition':'',
+    lane==='videos'&&videoFailed&&active.length?'Showing previously verified videos':''];
+  $('filterStatus').textContent=status.filter(Boolean).join(' · ');
   if(!keep){scrollTo(0,0);dateHeader(dates[0]||filters.day||today);}
   else dateHeader(selected);
   if($('picker').open)displayChoices();
@@ -272,19 +248,21 @@ document.querySelectorAll('.ptd-dialog').forEach(d=>{
 });
 $('goToday').onclick=()=>{$('oneTouchMenu').close();filters.day='';limit=60;render();};
 $('shareHome').onclick=()=>{$('oneTouchMenu').close();window.PTDPublic.share('PTD Today — AI-powered global news and intelligence','https://ptdtoday.com/');};
-$('combined').onclick=()=>{$('oneTouchMenu').close();lane='intelligence';limit=60;render();};
+
+document.querySelectorAll('[data-lane]').forEach(b=>b.onclick=()=>setLane(b.dataset.lane));
+$('goHistory').onclick=()=>{$('oneTouchMenu').close();setLane('mine');};
 $('openFilters').onclick=()=>{
   $('oneTouchMenu').close();$('search').value=filters.query;$('dateFilter').value=filters.day;
   $('dateFilter').max=today;$('filterDialog').showModal();
 };
 $('filterForm').onsubmit=e=>{
   e.preventDefault();
-  filters.query=$('search').value.trim();filters.day=$('dateFilter').value;
-  $('filterDialog').close();limit=60;render();
+  filters.query=$('search').value.trim();filters.day=$('dateFilter').value;if(filters.query&&lane!=='mine')void H?.record('search','',filters.query,filters.subject,filters.country?[filters.country]:[]);
+  $('filterDialog').close();limit=60;render();if(lane==='mine')void loadHistory();
 };
 $('resetFilters').onclick=()=>{$('filterDialog').close();reset();};
 $('clearAll').onclick=reset;
-document.querySelectorAll('[data-lane]').forEach(b=>b.onclick=()=>{lane=b.dataset.lane;limit=60;render();});
+
 let raf=0;
 addEventListener('scroll',()=>{
   if(raf)return;
@@ -295,22 +273,65 @@ addEventListener('scroll',()=>{
     if(chosen&&chosen!==selected)dateHeader(chosen);
   });
 },{passive:true});
-(async()=>{
-  const [brief,media,editorial,qa,history,news,archive]=await Promise.all([
-    read('/briefs/daily-ai.json'),read('/data/media.json'),read('/data/cosmos-public-timeline.json'),
-    read('/data/cosmos-openai-qa-timeline.json'),read('/data/ptd-timeline-history.json'),read('/data/ptd-ai-news.json',true),read('/data/ptd-archive-index.json')
-  ]);
-  if(news?.version!==1||news?.public_only!==true||!Array.isArray(news?.items))worldFailed=true;
-  const valid=d=>list(d).filter(x=>x&&typeof x==='object');
-  all=unique([
-    ...valid(news).filter(()=>!worldFailed).map(aiNews),
-    ...valid(brief).map(scenario),
-    ...valid(qa).filter(()=>qa.public_only===true).map(x=>question(x,'openai_verified_stackexchange')),
-    ...valid(editorial).filter(()=>editorial.public_only===true).map(x=>question(x,'ptdtoday_approved')),
-    ...valid(media).map(video),...valid(archive).map(archived),...valid(history).map(scenario)
-  ]);
-  const y=restore();
-  ready=true;render();
-  if(y)scrollTo(0,y);
-})().catch(()=>{$('filterStatus').textContent='Unable to load the timeline. Please refresh.';$('rail').replaceChildren();});
+// Check again when the tab regains focus and at most once every five minutes
+// while visible. Only the two public feeds are fetched. Keep reader position.
+let loading=false,lastCheck=0;
+async function refresh(){
+  if(loading||openPanel)return;
+  loading=true;
+  const beforeVideoError=videoFailed;const before=all.map(x=>x.url+'|'+x.title).join(';'), oldDay=today, hadError=worldFailed;
+  const anchor=[...document.querySelectorAll('.ptd-headline')].find(a=>a.getBoundingClientRect().top>=topHeight());
+  const offset=anchor?.getBoundingClientRect().top;
+  const getFeed=path=>fetch(path,{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(10000)}).catch(()=>null);
+  const newsRequest=getFeed('/data/ptd-ai-news.json'), videoRequest=getFeed('/data/ptd-videos.json');
+  try{
+    const response=await newsRequest;
+    if(!response.ok)throw Error();
+    const feed=await response.json();
+    if(feed.version!==1||feed.public_only!==true||feed.edition!=='ptd_original_v1'||!Array.isArray(feed.items))throw Error();
+    const rows=feed.items.map(aiNews).filter(Boolean);
+    if(!rows.length||rows.length!==feed.items.length)throw Error();
+    newsRows=[...new Map(rows.map(x=>[x.url,x])).values()].sort((a,b)=>b.timestamp-a.timestamp);
+    worldFailed=false;
+  }catch{worldFailed=true;}
+  try{
+    const r=await videoRequest;
+    if(!r?.ok)throw Error();
+    const d=await r.json();
+    if(d.version!==1||d.public_only!==true||!Array.isArray(d.items))throw Error();
+    const rows=d.items.map(videoRow).filter(Boolean);
+    if(!rows.length||rows.length!==d.items.length)throw Error();
+    videoRows=rows.sort((a,b)=>b.timestamp-a.timestamp);
+    videoFailed=false;
+  }catch{
+    // Never extend a video's verification lifetime during an outage.
+    videoRows=videoRows.filter(row=>window.PTDVideo?.eligible(row.item));
+    videoFailed=true;
+  }
+  loading=false;lastCheck=Date.now();
+  if(lane==='mine'&&ready){today=dayOf(Date.now());return;}all=lane==='mine'?myRows:lane==='videos'?videoRows:newsRows;
+  today=dayOf(Date.now());
+  if(ready&&oldDay===today&&worldFailed===hadError&&videoFailed===beforeVideoError&&before===all.map(x=>x.url+'|'+x.title).join(';'))return;
+  if(openPanel)return;const first=!ready,y=first?restore():scrollY;
+  ready=true;render(!first&&y>40);
+  if(first&&y)scrollTo(0,y);
+  if(!first&&y>40&&anchor){
+    const same=[...document.querySelectorAll('.ptd-headline')].find(a=>a.href===anchor.href);
+    if(same)scrollBy(0,same.getBoundingClientRect().top-offset);
+  }
+}
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden){if(lane==='mine'){if(!openPanel)void loadHistory();}else if(Date.now()-lastCheck>60000||today!==dayOf(Date.now()))refresh();}
+});
+addEventListener('pageshow',event=>{if(event.persisted){if(lane==='mine')void loadHistory();else refresh();}});
+addEventListener('ptd-account-changed',()=>{historySeq++;myRows=[];historyItems=[];if(lane==='mine'){closeReader();all=[];render();void loadHistory();}});
+setInterval(()=>{if(!document.hidden&&(Date.now()-lastCheck>=295000||today!==dayOf(Date.now())))refresh();},60000);
+const initial=refresh();
+if(H) void H.ready.then(async ok=>{
+  if(!ok)return;
+  document.querySelector('[data-lane="mine"]').hidden=false;
+  $('goHistory').hidden=false;
+  await initial;
+  if(new URLSearchParams(location.search).get('view')==='mine')setLane('mine');
+});
 })();

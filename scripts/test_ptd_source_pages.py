@@ -335,7 +335,29 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(ranked[-1], (0,1))
         self.assertNotEqual(ranked[0], (0,1))
 
-    def test_limit_batch_to_five_per_publisher_and_32_overall(self):
+    def test_follow_up_read_requires_a_third_outlet_and_two_matching_articles(self):
+        pages = dict(enumerate(scenario()[0]["pages"]))
+        hosts = [d.Publisher(url, REQUEST["domains"], 0) for url in FIXED_SECTIONS]
+        leads = [(hosts[0], "a", "Lyon library opens reading room"),
+                 (hosts[1], "b", "Marais library opens in Lyon"),
+                 (hosts[2], "c", "Lyon library hours for residents"),
+                 (hosts[3], "d", "Lyon library opens reading room"),
+                 (hosts[0], "e", "Lyon library attracts visitors")]
+        candidates = d.overlaps([x[2] for x in leads], pages)
+        def choose(p=pages, checked={0, 1}, pairs=candidates):
+            return d.third_accounts(leads, p, checked, pairs)
+        self.assertEqual(choose(), [(0, 2)])
+        self.assertFalse(choose(checked={0, 1, 2}))
+        self.assertFalse(choose(pairs=[(0, 2)]))
+        self.assertFalse(choose(p={0:pages[0]}))
+        self.assertFalse(choose(p={0:pages[0],1:{**pages[1],"lines":["A tram in Paris."]}}))
+        hosts[2].requests=d.PER_HOST
+        self.assertFalse(choose())
+        hosts[2].requests=0
+        hosts[2].stopped=True
+        self.assertFalse(choose())
+
+    def test_limit_batch_to_five_per_publisher_and_64_overall(self):
         domains = ["bbc.com","dawn.com","nasa.gov","who.int","apnews.com","arstechnica.com",
                    "europa.eu","aljazeera.com","theguardian.com","theverge.com"]
         calls = []
@@ -351,7 +373,7 @@ class DiscoveryTests(unittest.TestCase):
         reads=d.Counter(host for host,path in calls if path.startswith("/article/"))
         self.assertTrue(reads)
         self.assertLessEqual(max(reads.values()),5)
-        self.assertLessEqual(sum(reads.values()),32)
+        self.assertLessEqual(sum(reads.values()),64)
         self.assertEqual(len(calls),len(set(calls)))
         self.assertEqual(result["checked"],sum(reads.values()))
 

@@ -4751,7 +4751,6 @@
   function renderCenterIntelligence(i){
     if(!i)return "";
     const latest=(i.latest_movement||[]).map(x=>`<li><strong>${esc(x.title||"Development")}</strong>${x.summary?` — ${esc(x.summary)}`:""}${x.current?` <span style="color:#8eb6ff">Today</span>`:""}</li>`).join("");
-    const articles=(i.article_cards||[]).map(x=>`<div class="articleCard"><strong>${esc(x.title)}</strong>${x.summary?`<p>${esc(x.summary)}</p>`:""}<a href="/articles/${encodeURIComponent(x.article_id)}.html">Read article → Butterfly Effect → Follow this ripple</a></div>`).join("");
     const curiosity=(i.curiosity_paths||[]).map(x=>`<button type="button" data-curiosity-id="${esc(x.id)}">${esc(x.label)}</button>`).join("");
     return `<div class="centerIntel">
       <div class="intelBlock"><div class="intelLabel">What is this?</div><p class="intelText">${i.description?esc(i.description):"Cosmos does not yet have a stable descriptive brief for this object."}</p></div>
@@ -4759,7 +4758,6 @@
       <div class="intelBlock"><div class="intelLabel">Current state</div><p class="intelText">${i.current_state.length?esc(i.current_state.join(" ")):"No current-state summary has been resolved yet."}</p></div>
       <div class="intelBlock"><div class="intelLabel">Latest movement</div>${latest?`<ul class="intelList">${latest}</ul>`:`<p class="intelText">No recent movement has been resolved yet.</p>`}</div>
       <div class="intelBlock"><div class="intelLabel">Why it matters</div><p class="intelText">${i.why_it_matters?esc(i.why_it_matters):"Why-it-matters has not yet been explicitly supported by the related PTD Today records."}</p></div>
-      <div class="intelBlock"><div class="intelLabel">Explore the evidence</div>${articles?`<div class="articleGrid">${articles}</div>`:`<p class="intelText">No linked article is available yet.</p>`}</div>
       <div class="intelBlock"><div class="intelLabel">Where curiosity can take you next</div>${curiosity?`<div class="curiosityPaths">${curiosity}</div>`:`<p class="intelText">Explore the surrounding relationships in the Cosmos grid.</p>`}</div>
     </div>`;
   }
@@ -4975,7 +4973,6 @@
         <strong>${esc(item.title)}</strong>
         ${item.summary?`<p>${esc(item.summary)}</p>`:""}
         <div class="datedIntelActions">
-          ${item.article_id?`<a href="/articles/${encodeURIComponent(item.article_id)}.html">Read article →</a>`:""}
           <button type="button" data-answer-ripple-index="${index}">Follow the ripple →</button>
         </div>
       </div>
@@ -5238,9 +5235,7 @@
     const evidence=projectionEvidenceItems(observer);
     const first=evidence[0]||{};
     const title=String(first.title||currentLabel||observer?.question||entry.question||"Current intelligence").trim();
-    const sourceUrl=String(first.url||"").trim();
-    let source="";
-    try{source=sourceUrl?new URL(sourceUrl,location.href).hostname.replace(/^www\./,""):"";}catch(_){source="";}
+    const source="";
     const date=answerFirstDisplayDate(first.date_display||first.published_at||first.date||new Date().toISOString());
     projectionNewsThumbImg.src=cosmosNewsThumbnailDataUrl({title,subject:currentLabel,date,source});
     projectionNewsThumbImg.alt=`Cosmos-generated illustrative thumbnail for ${title}`;
@@ -5350,9 +5345,6 @@
         <div class="sourceItem">
           <strong>${esc(item.title)}</strong>
           ${item.summary?`<p>${esc(item.summary)}</p>`:""}
-          ${item.url
-            ? `<a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">Open source →</a>`
-            : (item.article_id?`<a href="/articles/${encodeURIComponent(item.article_id)}.html">Open source →</a>`:"")}
         </div>
       `).join("");
     }else{
@@ -5771,7 +5763,7 @@
           return;
         }
         if(item?.article_id){
-          location.href=`/articles/${encodeURIComponent(item.article_id)}.html`;
+          location.href="/";
         }
       });
     });
@@ -6323,12 +6315,7 @@
     const currentStation=stationProjection(observer);
     observerLabel.textContent=currentStation.focus_id ? currentStation.focus_label : observerDisplayLabel(observer);
     syncLivePresence(observer);
-    if(observer.article_id){
-      articleBtn.href=`/articles/${encodeURIComponent(observer.article_id)}.html`;
-      articleBtn.textContent="Back to article";
-    }else{
-      articleBtn.href="/"; articleBtn.textContent="Back to PTD Today";
-    }
+    articleBtn.href="/"; articleBtn.textContent="Back to PTD Today";
 
     const semanticFocusId=focusEntityId(observer);
     const hasResolvedResponseProjection=

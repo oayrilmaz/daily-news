@@ -1,14 +1,7 @@
-name: PTD Today - Source access check (no OpenAI)
+name: PTD Today - Verify release (no API calls)
 on:
   pull_request:
     branches: [main]
-    paths:
-      - '.github/workflows/ptd-news-source-check.yml'
-      - 'scripts/ptd_verified_news.mjs'
-      - 'scripts/ptd_verified_news.test.mjs'
-      - 'scripts/ptd_source_pages.py'
-      - 'scripts/ptd_discover.py'
-      - 'scripts/test_ptd_source_pages.py'
 permissions:
   contents: read
 concurrency:
@@ -29,8 +22,21 @@ jobs:
         with:
           node-version: '24'
       - name: Test publishing rules against offline examples
-        run: node --test scripts/ptd_verified_news.test.mjs
-      - name: Find readable recent source pairs with the production reader
-        run: node scripts/ptd_verified_news.mjs --check-sources
+        run: |
+          node --check assets/ptd-timeline.js
+          node --check assets/ptd-public.js
+          node --test scripts/ptd_verified_news.test.mjs scripts/ptd_audit.test.mjs
+          python3 -I -B scripts/test_ptd_source_pages.py
+          node --test scripts/ptd_youtube.test.mjs scripts/ptd_global_videos.test.mjs engagement/worker.test.mjs engagement/history.test.mjs
+          python3 -I -B scripts/test_ptd_release.py
+      - name: Verify both feeds and all published pages
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          if [[ "$BRANCH" == ptd-ready-* ]]; then
+            node scripts/ptd_audit.mjs launch
+          else
+            node scripts/ptd_audit.mjs ongoing
+          fi
       - name: Confirm the check changed no files
         run: test -z "$(git status --porcelain --untracked-files=all)"
