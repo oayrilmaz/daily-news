@@ -341,11 +341,14 @@ test('Python discovery through feed and sitemap uses two bounded requests with n
     assert.equal(body.max_output_tokens,10000);
     if(name==='ptd_write_from_sources'){
       assert(!('prior' in input));assert(!JSON.stringify(input).includes('https://'));
-      assert.deepEqual(input.candidate_pairs,[['P1','P2']]);
+      assert.deepEqual(input.candidate_pairs,{P1_P2:['P1','P2']});
+      assert.deepEqual(input.event_calendar[0],{date:'2026-12-19',weekday:'Saturday'});
+      assert.deepEqual(body.text.format.schema.properties.decisions.required,['P1_P2']);
+      assert(body.text.format.schema.properties.decisions.properties.P1_P2.enum.includes('date_unclear'));
       assert.deepEqual(input.pages.map(p=>p.id),['P1','P2']);
-      for(const p of input.pages)assert(p.passages.reduce((n,s)=>n+s.text.length,0)<=800);
+      for(const p of input.pages)assert(p.passages.reduce((n,s)=>n+s.text.length,0)<=1800);
       assert.deepEqual(body.text.format.schema.properties.stories.items.properties.sources.items.properties.page_id.enum,['P1','P2']);
-      return completed({stories:[directDraft]},[]);
+      return completed({decisions:{P1_P2:'drafted'},stories:[directDraft]},[]);
     }
     assert.equal(name,'ptd_review_from_sources');
     assert.equal(input.drafts.length,1);
@@ -404,7 +407,7 @@ test('one invented page ID, an unpaired selection or unsupported draft cannot ca
   for(const ids of [['P1','P3'],['P1','P1'],['P2','P1'],['P2']]){
     let calls=0;const dir=root(t);
     const bad={...directDraft,sources:ids.map(page_id=>({kind:'reporting',page_id}))};
-    await assert.rejects(publish(dir,now,()=>{calls++;return {value:{stories:[bad]}};},currentReport),/unrecognized evidence pair/);
+    await assert.rejects(publish(dir,now,()=>{calls++;return {value:{decisions:{P1_P2:'drafted'},stories:[bad]}};},currentReport),/unrecognized evidence pair/);
     assert.equal(calls,1);assert(!existsSync(join(dir,'ai-news')));
   }
 });
@@ -415,7 +418,7 @@ test('independent review still rejects mismatched, unsupported or absent source 
     {...passageApproval,supporting_passages:['D1S1.1']},approval]){
     const dir=root(t);
     const ask=async (_sys,_input,_format,name)=>name==='ptd_write_from_sources'?
-      {value:{stories:[directDraft]}}:{value:{reviews:[record]},seen:new Map(verifiedFixture.pages.map(p=>[p.url,{opened:true}]))};
+      {value:{decisions:{P1_P2:'drafted'},stories:[directDraft]}}:{value:{reviews:[record]},seen:new Map(verifiedFixture.pages.map(p=>[p.url,{opened:true}]))};
     await assert.rejects(publish(dir,now,ask,currentReport),/No independently reviewed drafts approved/);
     assert(!existsSync(join(dir,'data/ptd-ai-news.json')));
   }
@@ -425,7 +428,7 @@ test('a valid pair survives an unrelated invalid draft and a denied third source
   const dir=root(t);
   const wrong={...directDraft,sources:[directDraft.sources[0],{page_id:'P9',kind:'reporting'}]};
   const ask=async(_s,i,_f,n)=>{
-    if(n==='ptd_write_from_sources')return {value:{stories:[wrong,directDraft]}};
+    if(n==='ptd_write_from_sources')return {value:{decisions:{P1_P2:'drafted'},stories:[wrong,directDraft]}};
     assert.equal(i.drafts.length,1);
     return {value:{reviews:[passageApproval]}};
   };
@@ -442,5 +445,105 @@ test('production cap and errors preserve the no-retry policy',async t=>{
   mockApi(t,()=>{calls++;return Response.json({error:{code:'rate_limit_exceeded',message:'PRIVATE_MARKER'}},{status:429});});
   await assert.rejects(publish(root(t),now,searchAPI,currentReport),
     e=>/Drafting HTTP 429/.test(e.message)&&!e.message.includes('PRIVATE_MARKER'));
+  assert.equal(calls,1);
+});
+
+function sampleReport(count=16){
+  const sections=sectionsFor(now);
+  const pages=Array.from({length:count},(_,i)=>{
+    const section=sections[i%sections.length];
+    return {...verifiedFixture.pages[i%2],section,url:new URL('/story/fixture-'+i,section).href};
+  });
+  return {sites:[],pages,checked:Math.max(count,25),pairs:[[0,1],[2,3],[4,5],[6,7]]};
+}
+
+test('25 checks, 16 readable, 8 selected, four withheld pairs: explain reasons without a second call or write',async t=>{
+  const dir=root(t),logs=[];
+  mkdirSync(join(dir,'data'));
+  const feed=join(dir,'data/ptd-ai-news.json'),xml=join(dir,'sitemap-ptd-news.xml');
+  const old='{"version":1,"public_only":true,"items":[]}\n';
+  writeFileSync(feed,old);writeFileSync(xml,'original');
+  const report=sampleReport();
+  report.pages[0].heading='PRIVATE_MARKER';
+  t.mock.method(console,'log',(...args)=>logs.push(args.join(' ')));
+  let calls=0;
+  const ask=(_s,input,schema,name)=>{
+    calls++;
+    assert.equal(name,'ptd_write_from_sources');
+    assert.equal(input.pages.length,8);
+    assert.deepEqual(schema.properties.decisions.required,['P1_P2','P3_P4','P5_P6','P7_P8']);
+    return {value:{decisions:{P1_P2:'different_event',P3_P4:'date_unclear',P5_P6:'dependent_reporting',
+      P7_P8:'date_unclear'},stories:[]}};
+  };
+  await assert.rejects(publish(dir,now,ask,()=>report),/4 pairs.*different events \(1\).*event date unclear \(2\).*shared or unproven independent reporting \(1\).*No review requested/);
+  const output=logs.join('\n');
+  assert.equal(calls,1);
+  assert.match(output,/25 article checks, 16 readable pages, 8 usable pages, 4 candidate pairs/);
+  assert.equal(logs.filter(line=>line.startsWith('Writer ')).length,4);
+  assert(!output.includes('PRIVATE_MARKER')&&!output.includes('https://'));
+  assert.equal(readFileSync(feed,'utf8'),old);assert.equal(readFileSync(xml,'utf8'),'original');
+  assert(!existsSync(join(dir,'ai-news')));
+});
+
+test('untrusted, missing, extra and contradictory pair decisions fail closed without leaking output',async t=>{
+  const logs=[];
+  t.mock.method(console,'log',(...args)=>logs.push(args.join(' ')));
+  for(const [decisions,stories] of [
+    [undefined,[]],[{P1_P2:'PRIVATE_MARKER'},[]],[{P1_P2:'drafted'},[]],
+    [{P1_P2:'drafted',P1_P3:'drafted'},[directDraft]],[{P1_P2:'different_event'},[directDraft]]
+  ]){
+    const dir=root(t);
+    let calls=0;
+    await assert.rejects(publish(dir,now,()=>{calls++;return {value:{decisions,stories}};},currentReport),
+      /invalid per-pair|marked a pair drafted|unrecognized evidence pair/);
+    assert.equal(calls,1);assert(!existsSync(join(dir,'ai-news')));
+  }
+  assert(!logs.join('').includes('PRIVATE_MARKER'));
+});
+
+test('a later dated passage reaches the independent reviewer exactly, with no writer verdict or raw evidence published',async t=>{
+  const report=currentReport(),dir=root(t);
+  const marker='PRIVATE_MARKER On Saturday, December 19, the Lyon library opened for lending and reading.';
+  const filler='Children came to the neighborhood with school friends to study inside the recently constructed building. ';
+  report.pages[0].lines=[report.pages[0].lines[0],...Array.from({length:8},(_,i)=>filler.repeat(3)+i),marker];
+  let calls=0,packets;
+  const ask=(_s,input,schema,name)=>{
+    calls++;
+    if(name==='ptd_write_from_sources'){
+      packets=input.pages.map(p=>p.passages.map(x=>x.text));
+      assert(packets[0].includes(marker));
+      assert(packets[0].join('').length<=1800);
+      return {value:{decisions:{P1_P2:'drafted'},stories:[directDraft]}};
+    }
+    assert.equal(name,'ptd_review_from_sources');
+    assert(!('decisions' in input)&&!('candidate_pairs' in input));
+    const {sources}=input.drafts[0];
+    assert.deepEqual(sources.map(s=>s.passages.map(p=>p.text)),packets);
+    const key=sources[0].passages.find(p=>p.text===marker).id;
+    assert(schema.properties.reviews.items.properties.supporting_passages.items.enum.includes(key));
+    return {value:{reviews:[{...passageApproval,supporting_passages:[key,'D1S2.1']}]}};
+  };
+  const result=await publish(dir,now,ask,()=>report);
+  assert.equal(calls,2);assert.equal(result.added.length,1);
+  const html=readFileSync(join(dir,result.added[0].share.slice(1)),'utf8');
+  assert(!html.includes('PRIVATE_MARKER'));
+  assert(!readFileSync(join(dir,'data/ptd-ai-news.json'),'utf8').includes('PRIVATE_MARKER'));
+});
+
+test('the direct evidence budget still fits eight distinct pairs, with no page cut to a single passage',async t=>{
+  const report=sampleReport(24);
+  report.pairs=Array.from({length:12},(_,i)=>[2*i,2*i+1]);
+  for(const p of report.pages){
+    p.lines=[p.lines[0].padEnd(470,'x'),p.lines[1].padEnd(413,'x'),'Further context on the opening.'.padEnd(510,'x')];
+  }
+  let calls=0;
+  const ask=(_s,input)=>{
+    calls++;
+    assert(input.pages.length>=16&&input.pages.length<=20);
+    assert(input.pages.every(p=>p.passages.length>=2));
+    assert(input.pages.flatMap(p=>p.passages).map(p=>p.text).join('').length<=16000);
+    return {value:{stories:[],decisions:Object.fromEntries(Object.keys(input.candidate_pairs).map(k=>[k,'date_unclear']))}};
+  };
+  await assert.rejects(publish(root(t),now,ask,()=>report),/event date unclear/);
   assert.equal(calls,1);
 });

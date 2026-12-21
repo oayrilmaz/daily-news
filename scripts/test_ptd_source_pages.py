@@ -273,6 +273,42 @@ class DiscoveryTests(unittest.TestCase):
         self.assertFalse(d.overlaps(["Lyon builds new libraries this week","Broadway theatre returns with ballet"]))
         self.assertFalse(d.overlaps(["latest world news today", "world news today latest"]))
 
+    def test_unrelated_events_with_the_same_generic_headline_words(self):
+        left = {"heading": "Death toll rises following earthquake in Chile", "section": "one",
+                "lines": ["Local authorities confirmed the death toll on Monday in Santiago.",
+                          "Firefighters reached a village beyond the hills of Valparaiso."]}
+        right = {"heading": "Death toll after flooding in Bangladesh", "section": "two",
+                 "lines": ["The death toll was confirmed on Monday by local authorities.",
+                           "A river burst its banks in the eastern part of Bangladesh."]}
+        self.assertEqual(d.event_pairs([left, right]), [])
+        self.assertEqual(d.event_pairs([left, {**right, "heading":left["heading"]}]), [])
+
+    def test_similar_details_later_in_body_are_found_even_when_leads_differ(self):
+        left = {"heading":"Lyon prepares its riverside campus", "section":"one",
+                "lines":["Volunteers gathered for a private breakfast in Lyon.",
+                         "Students attended a workshop with their teachers.",
+                         "Saturday marked the opening of the Marais library with bilingual books."]}
+        right = {"heading":"Lyon residents visit Marais library", "section":"two",
+                 "lines":["Families came from a dozen nearby villages to Lyon.",
+                          "The shelves at Marais library feature bilingual books for children."]}
+        self.assertEqual(d.event_pairs([left,right]), [(0,1)])
+        self.assertEqual(d.event_pairs([left, {**right, "section":"one"}]), [])
+        self.assertEqual(d.event_pairs([left, {**right, "lines":right["lines"][:1]}]), [])
+
+    def test_newly_read_page_can_find_a_second_publisher_with_a_different_headline(self):
+        labels = ["Lyon station sees biggest change in decades", "Marais tramway begins weekend service"]
+        self.assertFalse(d.overlaps(labels))
+        read = {0:{"heading":labels[0], "lines":["Marais tramway begins operations in Lyon on Saturday."]}}
+        self.assertEqual(d.overlaps(labels,read),[(0,1)])
+
+    def test_syndicated_headlines_do_not_monopolize_the_first_reads(self):
+        labels = ["London plans riverside regeneration scheme",
+                  "London plans riverside regeneration scheme",
+                  "London presents riverside regeneration designs for residents"]
+        ranked = d.overlaps(labels)
+        self.assertEqual(ranked[-1], (0,1))
+        self.assertNotEqual(ranked[0], (0,1))
+
     def test_limit_batch_to_five_per_publisher_and_32_overall(self):
         domains = ["bbc.com","dawn.com","nasa.gov","who.int","apnews.com","arstechnica.com",
                    "europa.eu","aljazeera.com","theguardian.com","theverge.com"]

@@ -35,15 +35,39 @@ near news next over people report reports said says season second since some tha
 there these they this those time today under what where when which while will with world year years
 story watch read click article full here video view open headlines updates update hours minute minutes
 sunday monday tuesday wednesday thursday friday saturday january february march april june july august
-september october november december""".split())
+september october november december been both each also even gave give many much
+other still such took very were whose would should told week earlier later recently several
+almost least through between across including without because according along despite until again
+and the for are its but""".split())
+
+# These words may be useful in an article but shared boilerplate and a
+# news category are insufficient for matching two accounts of an event.
+GENERAL = set("""government official source local public international country state minister president
+regional national city police prime leader authority chief office spokesperson statement reporter
+press agency court company killed death toll people person injured wound missing update
+breaking said major time area part place month early late former number confirmed announced
+event access service security technology continue highest high lower important issue situation
+million billion percent reuters associated agence afp anadolu xinhua""".split())
+
+
+def singular(w):
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 4 and w.endswith("s") and not w.endswith(("ss", "us", "is")):
+        return w[:-1]
+    return w
 
 
 def tokens(value):
-    text = unicodedata.normalize("NFKD", value.casefold())
+    text = unicodedata.normalize("NFKD", value)
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    words = re.findall(r"[a-z]{4,}|[0-9]{2,}", text)
-    return {w[:-1] if w.endswith("s") and len(w) > 5 and not w.endswith("ss") else w
-            for w in words if w not in STOP and not re.fullmatch(r"20\d\d", w)}
+    words = re.findall(r"[a-z]{4,}|[0-9]{2,}", text.casefold())
+    words += [w.lower() for w in re.findall(r"\b[A-Z]{2,3}\b", text)]
+    return {singular(w) for w in words if w not in STOP and not re.fullmatch(r"20\d\d", w)}
+
+
+def specific(terms):
+    return {w for w in terms - GENERAL if w.isalpha() and len(w) >= 3}
 
 
 def address(base, href, hosts):
@@ -154,9 +178,14 @@ class Publisher:
         return None
 
 
-def overlaps(labels):
+def overlaps(labels, pages=None):
     """Sparse term index. A match is a reason to read, never to publish."""
     words = [tokens(label) for label in labels]
+    if pages:
+        # A report can supply names absent from its teaser. Look for these
+        # only in links already observed on another approved index.
+        for i, p in pages.items():
+            words[i] |= specific(tokens(p["heading"] + " " + " ".join(p["lines"][:2])[:650]))
     containing = defaultdict(list)
     for index, terms in enumerate(words):
         for term in terms:
@@ -170,11 +199,46 @@ def overlaps(labels):
     matches = []
     for (a, b), count in weights.items():
         shared = words[a] & words[b]
-        if count < 2 or not any(w.isalpha() for w in shared):
+        if count < 2 or not specific(shared):
             continue
-        score = count + 2 * count / len(words[a] | words[b])
+        ratio = count / len(words[a] | words[b])
+        score = min(count, 7) + 2 * ratio + min(len(specific(shared)), 4)
+        # Do not spend the first wave on identical syndicated headlines.
+        if ratio >= .86:
+            score *= .35
         matches.append((-score, a, b))
     return [(a, b) for _, a, b in sorted(matches)]
+
+
+def event_pairs(rows):
+    """Rank candidates, never certify reporting independence or a fact."""
+    features = []
+    for row in rows:
+        body = " ".join(row["lines"][:6])
+        heading = specific(tokens(row["heading"]))
+        lead = specific(tokens(row["lines"][0]))
+        terms = specific(tokens(body))
+        names = specific(tokens(" ".join(re.findall(r"\b[A-Z][A-Za-z]{2,}\b", body))))
+        features.append((heading, lead, terms, names))
+    pairs = []
+    for a, b in combinations(range(len(rows)), 2):
+        if rows[a]["section"] == rows[b]["section"]:
+            continue
+        ha, la, ta, na = features[a]
+        hb, lb, tb, nb = features[b]
+        common = ta & tb
+        # Each report must support the connection in visible body text.
+        # A shared name alone, or two interesting headlines, cannot do so.
+        anchors = common & (ha | hb)
+        focus = common & (ha | la) & (hb | lb)
+        names = common & na & nb
+        if (len(common) < 3 or not focus or not anchors or
+                (not names and len(common) < 5)):
+            continue
+        score = (3 * min(len(focus), 5) + 2 * min(len(names), 4) +
+                 min(len(anchors), 5) + min(len(common), 10))
+        pairs.append((-score, a, b))
+    return [(a, b) for _, a, b in sorted(pairs)]
 
 
 def discover(request):
@@ -194,13 +258,14 @@ def discover(request):
     with ThreadPoolExecutor(max_workers=5) as pool:
         list(pool.map(Publisher.load, sites))
         leads = [(p, url, label) for p in sites for url, label in p.links.items() if url not in prior]
-        matches = [(a, b) for a, b in overlaps([label for _, _, label in leads])
-                   if leads[a][0] is not leads[b][0]]
+        labels = [label for _, _, label in leads]
         # Try an assortment of publishers. Later waves reuse good pages and
         # seek alternatives if an outlet was inaccessible on the first wave.
         while len(checked) < MAX_ARTICLES and time.monotonic() < deadline:
             wave = {}
-            for a, b in matches:
+            for a, b in overlaps(labels, pages):
+                if leads[a][0] is leads[b][0]:
+                    continue
                 if any(i in checked and i not in pages for i in (a, b)):
                     continue
                 need = [i for i in (a, b) if i not in checked and i not in wave.values()]
@@ -222,9 +287,7 @@ def discover(request):
                 if page:
                     pages[i] = page
     rows = list(pages.values())
-    # Check again using actual dated articles, never just the section link.
-    pairs = overlaps([row["heading"] + " " + row["lines"][0][:220] for row in rows])
-    pairs = [(a, b) for a, b in pairs if rows[a]["section"] != rows[b]["section"]]
+    pairs = event_pairs(rows)
     return {"pages": rows, "pairs": pairs, "checked": len(checked),
             "sites": [{"section": p.section, "counts": dict(p.counts)} for p in sites]}
 
