@@ -452,7 +452,7 @@ function sampleReport(count=16){
   const sections=sectionsFor(now);
   const pages=Array.from({length:count},(_,i)=>{
     const section=sections[i%sections.length];
-    return {...verifiedFixture.pages[i%2],section,url:new URL('/story/fixture-'+i,section).href};
+    return {...structuredClone(verifiedFixture.pages[i%2]),section,url:new URL('/story/fixture-'+i,section).href};
   });
   return {sites:[],pages,checked:Math.max(count,25),pairs:[[0,1],[2,3],[4,5],[6,7]]};
 }
@@ -518,7 +518,12 @@ test('a later dated passage reaches the independent reviewer exactly, with no wr
     assert.equal(name,'ptd_review_from_sources');
     assert(!('decisions' in input)&&!('candidate_pairs' in input));
     const {sources}=input.drafts[0];
-    assert.deepEqual(sources.map(s=>s.passages.map(p=>p.text)),packets);
+    for(const [i,s] of sources.entries()){
+      const read=s.passages.map(p=>p.text);
+      assert.deepEqual(read.filter(text=>packets[i].includes(text)),packets[i]);
+      assert.deepEqual(read,report.pages[i].lines);
+    }
+    assert(sources[0].passages.length>packets[0].length);
     const key=sources[0].passages.find(p=>p.text===marker).id;
     assert(schema.properties.reviews.items.properties.supporting_passages.items.enum.includes(key));
     return {value:{reviews:[{...passageApproval,supporting_passages:[key,'D1S2.1']}]}};
@@ -546,4 +551,108 @@ test('the direct evidence budget still fits eight distinct pairs, with no page c
   };
   await assert.rejects(publish(root(t),now,ask,()=>report),/event date unclear/);
   assert.equal(calls,1);
+});
+
+test('two valid drafts and four read pages can still be withheld with separate private review reasons',async t=>{
+  const report=sampleReport(4);
+  report.pairs=[[0,1],[2,3]];
+  const dir=root(t),logs=[],calls=[];
+  const prior='{"version":1,"public_only":true,"items":[]}\n';
+  const feed=join(dir,'data/ptd-ai-news.json');
+  mkdirSync(join(dir,'data'));writeFileSync(feed,prior);
+  const other={...directDraft,title:'Rouen adds electric buses to two routes near the port',place:'Rouen, France',
+    paragraphs:[{text:'The transit authority in Rouen put electric buses into service on Saturday on two routes near the port.',refs:[1,2]},
+      {text:'Service on the first route runs between the railway station and the riverfront market.',refs:[1]}],
+    sources:[{page_id:'P3',kind:'reporting'},{page_id:'P4',kind:'reporting'}]};
+  for(const [i,p] of report.pages.entries()){
+    if(i>=2){
+      p.heading=i===2?'Electric fleet enters service in Rouen':'New public transit vehicles for Normandy';
+      p.lines=i===2?['A pair of transit routes in Rouen served passengers with electric buses for the first time on Saturday.',
+        'The first bus took riders from the train station toward the riverfront market in time for early shopping.']:
+        ['Saturday marked a change for passengers who ride two bus lines in Rouen, both of which now have electric vehicles.',
+        'Residents gathered near the port before the first two buses left the depot, a witness told the local newspaper.'];
+    }
+    for(let j=0;j<9;j++)p.lines.push('PRIVATE_'+i+'_'+j+' '+('Notes for article '+i+' about the location of the opening and its history. ').repeat(5));
+    p.lines.push('PRIVATE_'+i+'_end Correction. A witness disputed the initial report about when the opening took place.');
+  }
+  t.mock.method(console,'log',(...args)=>logs.push(args.join(' ')));
+  let cards;
+  const ask=(_s,input,fmt,name)=>{
+    calls.push(name);
+    if(name==='ptd_write_from_sources'){
+      cards=input.pages;
+      return {value:{decisions:{P1_P2:'drafted',P3_P4:'drafted'},stories:[directDraft,other]}};
+    }
+    assert.equal(input.drafts.length,2);
+    const cited=input.drafts.flatMap(s=>s.sources);
+    assert.equal(cited.length,4);
+    assert(cited.flatMap(s=>s.passages).map(x=>x.text).join('').length<=16000);
+    for(const [i,s] of cited.entries()){
+      assert.equal(s.url,report.pages[i].url);
+      assert(s.passages.every(p=>report.pages[i].lines.includes(p.text)));
+      assert(s.passages.some(p=>p.text.includes('PRIVATE_'+i+'_end')));
+      assert(cards[i].passages.every(p=>s.passages.some(q=>q.text===p.text)));
+      assert(s.passages.length>cards[i].passages.length);
+    }
+    return {value:{reviews:[
+      {id:2,approved:false,reason:'insufficient_context',checked_source_ids:['D2S1','D2S2'],supporting_passages:[]},
+      {id:1,approved:false,reason:'not_independent',checked_source_ids:['D1S1','D1S2'],supporting_passages:[]}
+    ]}};
+  };
+  await assert.rejects(publish(dir,now,ask,()=>report),/2 drafted, 2 passed.*4\/4 exact.*sources not independent \(1\).*source context insufficient \(1\)/);
+  assert.deepEqual(calls,['ptd_write_from_sources','ptd_review_from_sources']);
+  assert(logs.includes('Reviewer P1_P2. sources not independent.'));
+  assert(logs.includes('Reviewer P3_P4. source context insufficient.'));
+  assert(!logs.join('').includes('PRIVATE_'));
+  assert.equal(readFileSync(feed,'utf8'),prior);
+  assert(!existsSync(join(dir,'ai-news'))&&!existsSync(join(dir,'sitemap-ptd-news.xml')));
+});
+
+test('a pair with a shared agency is screened before drafting while another pair remains eligible',async t=>{
+  const report=sampleReport(4);
+  report.pairs=[[0,1],[2,3]];
+  report.pages[0].wires=['Reuters'];report.pages[1].wires=['Reuters'];
+  const dir=root(t),calls=[];
+  const ask=(_s,input,fmt,name)=>{
+    calls.push(name);
+    if(name==='ptd_write_from_sources'){
+      assert.deepEqual(input.pages.map(p=>p.publisher),['euronews.com','aa.com.tr']);
+      return {value:{decisions:{P1_P2:'drafted'},stories:[directDraft]}};
+    }
+    assert.deepEqual(input.drafts[0].sources.map(p=>p.url),report.pages.slice(2).map(p=>p.url));
+    return {value:{reviews:[passageApproval]}};
+  };
+  const result=await publish(dir,now,ask,()=>report);
+  assert.equal(calls.length,2);assert.equal(result.added.length,1);
+  assert.deepEqual(result.added[0].sources.map(p=>p.url),report.pages.slice(2).map(p=>p.url));
+});
+
+test('full batch review retains the cited evidence under the total limit and never mixes pages',async t=>{
+  const report=sampleReport(16);
+  report.pairs=Array.from({length:8},(_,i)=>[2*i,2*i+1]);
+  const titles=['Lyon opens a public library','Rennes completes repairs on an old theatre',
+    'Rouen introduces a tram service','Marseille unveils transport plan',
+    'Paris expands cycle lane network','Amiens holds annual music festival',
+    'Lille launches language course','Chartres unveils restored church windows'];
+  for(const [i,p] of report.pages.entries()){
+    for(let n=0;n<10;n++)p.lines.push(('Text'+i+' appended in paragraph '+n+' from fixture '+i+'. ').repeat(7));
+  }
+  let before;
+  const ask=(_s,input,_schema,name)=>{
+    if(name==='ptd_write_from_sources'){
+      before=input.pages;
+      const stories=titles.map((title,i)=>({...directDraft,title,sources:[1,2].map(j=>({page_id:'P'+(2*i+j),kind:'reporting'}))}));
+      return {value:{stories,decisions:Object.fromEntries(Object.keys(input.candidate_pairs).map(key=>[key,'drafted']))}};
+    }
+    const sources=input.drafts.flatMap(d=>d.sources);
+    assert.equal(sources.length,16);
+    assert(sources.flatMap(s=>s.passages).map(p=>p.text).join('').length<=16000);
+    sources.forEach((s,i)=>{
+      assert(s.passages.every(p=>report.pages[i].lines.includes(p.text)));
+      assert(before[i].passages.every(p=>s.passages.some(q=>q.text===p.text)));
+    });
+    return {value:{reviews:input.drafts.map(d=>({id:d.id,approved:false,reason:'insufficient_context',
+      checked_source_ids:d.sources.map(s=>s.source_id),supporting_passages:[]}))}};
+  };
+  await assert.rejects(publish(root(t),now,ask,()=>report),/source context insufficient \(8\)/);
 });

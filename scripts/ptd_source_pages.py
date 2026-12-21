@@ -180,6 +180,30 @@ JUNK = re.compile(r"(?:^|[ _-])(?:related|recommendations?|comments?|menu|sponso
 GATED = re.compile(r"(?:subscribe|sign in|log in|register|become a subscriber) (?:now )?to (?:keep |continue )?(?:read|view|access)|(?:for|available to) (?:our )?subscribers only|verify (?:that )?you are (?:a )?human|access denied|just a moment\.\.\.|enable javascript and cookies|captcha verification|please disable your ad blocker", re.I)
 
 
+# Only fixed agency labels cross the reader boundary. Attribution is a
+# reason to reject a pair, never evidence that two accounts are independent.
+AGENCIES = {
+    "Reuters": re.compile(r"\breuters\b", re.I),
+    "AP": re.compile(r"\bA\.?P\b|\bassociated press\b", re.I),
+    "AFP": re.compile(r"\bAFP\b|\bagence france[ –-]presse\b", re.I),
+    "Xinhua": re.compile(r"\bxinhua\b", re.I),
+    "Anadolu": re.compile(r"\banadolu\b", re.I),
+}
+BYLINE = re.compile(r"(?:^|[ _-])(?:by-?line|author|authors|agency|credit|credits|article-source|story-source)(?:$|[ _-])", re.I)
+ATTRIBUTION = re.compile(r"\b(?:reporting by|additional reporting|with (?:files|input|reporting|material) from|"
+                         r"distributed by|provided by|published by|source\s*:|written by)", re.I)
+
+
+def credit_names(value):
+    # Inspect only the designated fields of the article, not related stories,
+    # an arbitrary JSON-LD graph or an image caption.
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, dict):
+            item = item.get("name")
+        if isinstance(item, str):
+            yield item[:600]
+
+
 class Article(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -187,12 +211,15 @@ class Article(HTMLParser):
         self.heading, self.canonical, self.dates, self.lines = "", "", [], []
         self.visible, self.restricted, self.og_heading = [], False, ""
         self.date_label, self.visible_dates = None, []
+        self.credits, self.credit_depth, self.credit_parts = [], None, []
 
     def handle_starttag(self, tag, attrs):
         a = {k: v or "" for k, v in attrs}
         name = (a.get("name") or a.get("property") or a.get("itemprop") or "").lower()
         content = a.get("content", "")
         if tag == "meta":
+            if name in ("author", "article:author", "byl", "byline", "parsely-author", "dc.creator", "creator"):
+                self.credits.append(content[:600])
             if name == "og:title":
                 self.og_heading = tidy(content)[:300]
             if (name in ("robots", "googlebot", BOT.lower()) and NO_USE.search(content)) or (
@@ -221,6 +248,14 @@ class Article(HTMLParser):
                         re.search(r"(?:^| )(?:sf-detail-body|article-body|article__body|post-content|story-body|entry-content)(?:$| )", markers, re.I))
         rank = 2 if tag == "article" or article_body else 1 if tag == "main" or a.get("role") == "main" else 0
         self.stack.append((tag, skip, rank))
+        if (self.credit_depth is None and tag not in ("script","style","template","figure","nav") and
+                not any(t in ("aside","figure","nav","template","script","style","noscript")
+                        or (hidden and t != "header") for t, hidden, _ in self.stack[:-1]) and
+                (BYLINE.search(markers) or name == "author" or "author" in a.get("rel","").lower().split()
+                 or (tag == "header" and any(t == "article" for t, _, _ in self.stack)))):
+            # A masthead may be excluded from article text but still contain
+            # its attribution. Never add this information to body passages.
+            self.credit_depth, self.credit_parts = len(self.stack), []
         if (not skip and tag in ("span", "div", "time") and
                 re.search(r"(?:^| )(?:timestamp|published-date|date-published|publication-date|article-date|published|pub-date)(?:$| )", markers, re.I)):
             self.date_label = (len(self.stack), [])
@@ -234,6 +269,9 @@ class Article(HTMLParser):
     def handle_data(self, s):
         if self.jsonld is not None:
             self.jsonld.append(s)
+        if self.credit_depth and len(self.credit_parts) < 80 and not any(
+                t in ("script","style","template","figure","nav") for t, _, _ in self.stack):
+            self.credit_parts.append(s[:300])
         if self.stack and self.stack[-1][1]:
             return
         if self.date_label:
@@ -256,6 +294,8 @@ class Article(HTMLParser):
                         for node in [item] + (item.get("@graph") if isinstance(item.get("@graph"), list) else []):
                             if isinstance(node, dict) and re.search("article|report|posting|pressrelease", str(node.get("@type")), re.I):
                                 self.dates.append(node.get("datePublished"))
+                                for field in ("author","creator","provider","sourceOrganization","creditText","contributor"):
+                                    self.credits.extend(credit_names(node.get(field)))
             except (ValueError, RecursionError):
                 pass
             self.jsonld = None
@@ -270,6 +310,9 @@ class Article(HTMLParser):
             self.p = None
         for i in range(len(self.stack)-1, -1, -1):
             if self.stack[i][0] == tag:
+                if self.credit_depth and self.credit_depth >= i+1:
+                    self.credits.append(tidy(" ".join(self.credit_parts)))
+                    self.credit_depth, self.credit_parts = None, []
                 if self.date_label and self.date_label[0] >= i+1:
                     label = tidy("".join(self.date_label[1]))
                     for fmt in ("%d %B %Y", "%B %d, %Y", "%b %d, %Y", "%d %b %Y", "%Y-%m-%d"):
@@ -335,10 +378,14 @@ def extract(html, url, date, *, as_of=None):
         raise Hold("layout")
     row = {"url": url, "status": "read", "date": date, "heading": doc.heading, "lines": lines}
     if as_of is not None:
-        # A positive wire credit is an exclusion signal, never evidence of independence.
-        row["wires"] = sorted(set(re.findall(
-            r"\b(?:Reuters|Associated Press|AFP|Agence France-Presse|AP|Xinhua|Anadolu)\b",
-            " ".join(doc.visible)[:1800] + " " + lines[0])))
+        # A short credit at the end is often omitted from the longer
+        # editorial paragraphs. Look for it before throwing the rest away.
+        credit_text = tidy(" ".join([
+            " ".join(doc.visible)[:1800], lines[0], *doc.credits,
+            *(s for s in doc.visible if len(s.strip()) <= 100 or ATTRIBUTION.search(s)),
+            *(m[1] for s in doc.visible if (m := re.search(r"\(([^()]{2,36})\)\s*[.]?\s*$", s[-80:])))
+        ]))
+        row["wires"] = sorted(label for label, pattern in AGENCIES.items() if pattern.search(credit_text))
     return row
 
 

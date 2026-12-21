@@ -351,6 +351,55 @@ const numbered=(lines,id)=>lines.map((text,i)=>({id:id+'.'+(i+1),text}));
 const weekday=day=>new Date(day+'T12:00:00Z').toLocaleDateString('en-US',{weekday:'long',timeZone:'UTC'});
 const pairKey=pair=>pair.join('_');
 const minimumRoom=p=>Math.max(800,p.lines[0].length+Math.min(...p.lines.slice(1).map(line=>line.length)));
+const evidenceLimit=16000;
+
+// The writer sees many possible pairs. The reviewer only needs the cited
+// pages. Keep every passage the writer had and use the remaining allowance
+// for context from those exact URLs. Never refetch, substitute, or retry.
+function reviewPassages(stories,pages){
+  let room=evidenceLimit,added=0;
+  const entries=new Map();
+  for(const story of stories)for(const [j,source] of story.sources.entries()){
+    const p=pages.get(source.url);
+    if(!p?.packet?.length||entries.has(p.url)||!p.packet.every(line=>p.lines.includes(line)))
+      stop('Missing or repeated source context. No review requested.');
+    const chosen=new Set(p.packet);
+    const words=new Set(norm([story.title,story.place,story.event_date,
+      ...story.paragraphs.filter(x=>x.refs.includes(j+1)).map(x=>x.text),
+      story.why_refs.includes(j+1)?story.why_it_matters:''].join(' '))
+      .filter(w=>w.length>=4||/^\d+$/.test(w)));
+    const candidates=p.lines.map((line,i)=>{
+      const correction=/\b(?:correct(?:ed|ion)|clarification|contradict\w*|denied|disputed|retracted)\b/i.test(line);
+      const attribution=/\b(?:interview\w*|witness\w*|reporting by|observed|on the scene|told|according to)\b/i.test(line);
+      const score=intersection(words,new Set(norm(line)))+(dateCue.test(line)?3:0)+
+        (correction?20:0)+(attribution?4:0)+(chosen.has(p.lines[i-1])||chosen.has(p.lines[i+1])?2:0);
+      return {line,i,score};
+    }).filter(x=>!chosen.has(x.line)).sort((a,b)=>b.score-a.score||a.i-b.i);
+    const used=p.packet.join('').length;
+    entries.set(p.url,{chosen,candidates,used});
+    room-=used;
+  }
+  if(room<0)stop('Review evidence exceeded its limit. No review requested.');
+  // Balance the space across sources. Do not cut sentences or serve a
+  // partial quotation as if it were a complete paragraph.
+  while(room>0){
+    let changed=false;
+    for(const entry of [...entries.values()].sort((a,b)=>a.used-b.used)){
+      const {chosen,candidates}=entry;
+      const item=candidates.find(x=>!chosen.has(x.line)&&x.line.length<=room&&entry.used+x.line.length<=3600);
+      if(!item)continue;
+      chosen.add(item.line);
+      entry.used+=item.line.length;
+      room-=item.line.length;
+      added++;
+      changed=true;
+    }
+    if(!changed)break;
+  }
+  console.log('Independent review. '+entries.size+' cited pages, '+added+' extra context passages, '+
+    (evidenceLimit-room)+' text characters.');
+  return (_story,page,sourceId)=>numbered(page.lines.filter(line=>entries.get(page.url).chosen.has(line)),sourceId);
+}
 
 export async function preflight(prior,now,collect=discoverPages){
   const sections=sectionsFor(now);
@@ -370,7 +419,7 @@ export async function preflight(prior,now,collect=discoverPages){
   }
   readIndex(pages.map(p=>({url:p.url,published:p.date})),pages);
   const selected=new Map(),pairs=[],known=new Set(),discarded=counts();
-  let room=16000;
+  let room=evidenceLimit;
   for(const ab of report.pairs){
     if(!Array.isArray(ab)||ab.length!==2||!ab.every(i=>Number.isInteger(i)&&pages[i])||ab[0]===ab[1])
       stop('Invalid discovery pair.');
@@ -551,9 +600,8 @@ export async function generate(root=ROOT,now=Date.now(),ask=searchAPI,collect=di
         return {value:{stories:stories.map(s=>bindDraft(s,pool,votes))},seen};
       },
       receipts(links){return links.map(s=>pool.selected.get(s.url));},
-      // Same verbatim passage set in the separate reviewer request,
-      // numbered within each draft. The reviewer never sees writer votes.
-      passages(_story,page,sourceId){return numbered(page.packet,sourceId);},
+      reviewPassages,
+      pairLabel(story){return pairKey(story.sources.map(s=>pool.selected.get(s.url).id));},
       async review(input,schema){
         // Only passages bound to these exact URLs count as supporting evidence.
         for(const draft of input.drafts)for(const s of draft.sources){
@@ -616,7 +664,8 @@ async function publishEdition(root,now,provider){
   }
   if(blocked.summary())console.log('Held before independent review. '+blocked.summary()+'.');
   if(!ready.length)stop('No draft had eligible pages for review. '+progress+' '+blocked.summary()+'. Review request skipped.');
-  const drafts=ready.map((v,i)=>reviewDraft(v,i,pages,edition.passages));
+  const extract=edition.reviewPassages?.(ready,pages);
+  const drafts=ready.map((v,i)=>reviewDraft(v,i,pages,extract));
   const review=await edition.review({
     now:new Date(now).toISOString(),recent_published:recent,drafts
   },reviewFormat(drafts));
@@ -632,6 +681,7 @@ async function publishEdition(root,now,provider){
   for(let i=0;i<ready.length;i++){
     const v=ready[i],r=rr.find(x=>x.id===i+1);
     const problem=reviewDecision(drafts[i],r,review.seen);
+    if(edition.pairLabel)console.log('Reviewer '+edition.pairLabel(v)+'. '+(problem||'verified')+'.');
     if(problem){withheld.add(problem);continue;}
 
     const id=sha(v.sources.map(s=>s.url).sort().join('\n'));

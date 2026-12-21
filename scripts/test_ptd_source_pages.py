@@ -41,6 +41,32 @@ class Response:
 
 
 class ReaderTests(unittest.TestCase):
+    def test_wire_credits_beyond_first_visible_paragraphs(self):
+        for fragment, agency in [
+            ('<meta name="author" content="Reuters">', 'Reuters'),
+            ('<meta name="article:author" content="Associated Press">', 'AP'),
+            ('<header><span class="byline">By Reuters</span></header>', 'Reuters'),
+            ('<div class="article-byline">Reported by Agence France-Presse</div>', 'AFP'),
+            ('<script type="application/ld+json">{"@type":"NewsArticle",'
+             '"author":[{"name":"Reuters","@type":"Organization"}]}</script>', 'Reuters'),
+            ('<p>Reporting by Reuters.</p>', 'Reuters')
+        ]:
+            with self.subTest(fragment=fragment):
+                padding = '<div>' + 'Surrounding text. '*130 + '</div>'
+                html = PAGE.replace('</article>',padding+fragment+'</article>')
+                out = r.extract(html, URL, None, as_of=ANOW)
+                self.assertEqual(out['wires'], [agency])
+                self.assertEqual(out['lines'],r.extract(PAGE, URL, None, as_of=ANOW)['lines'])
+                self.assertNotIn('credits',out)
+
+    def test_arbitrary_metadata_is_not_an_attribution_or_evidence(self):
+        html = PAGE.replace('</article>', '<script type="application/ld+json">'
+            '{"@type":"NewsArticle","description":"Reuters text","image":{"author":"AP"},'
+            '"author":{"name":"Private fixture author"}}' + '</script></article>')
+        out=r.extract(html,URL,None,as_of=ANOW)
+        self.assertEqual(out['wires'],[])
+        self.assertNotIn('Private fixture author',str(out))
+
     def test_public_body(self):
         info = r.extract(PAGE, URL, DAY)
         self.assertEqual(info["date"], DAY)
