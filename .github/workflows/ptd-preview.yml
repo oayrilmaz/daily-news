@@ -1,0 +1,68 @@
+name: PTD Today - Prepare a reviewed edition
+on:
+  push:
+    branches: ['ptd-check-*']
+permissions:
+  contents: write
+concurrency:
+  group: ptd-preview-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.repository == 'oayrilmaz/daily-news' && github.event.created && github.actor == github.repository_owner && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: .github/ptd-stage
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check the isolated publisher before using API credits
+        id: tests
+        run: |
+          set -euo pipefail
+          node --test scripts/ptd_verified_news.test.mjs scripts/ptd_global_videos.test.mjs scripts/ptd_audit.test.mjs
+          python3 -I -B scripts/test_ptd_source_pages.py
+      - name: Check both integrations are configured
+        id: keys
+        env:
+          HAS_YOUTUBE: ${{ secrets.YOUTUBE_API_KEY != '' }}
+          HAS_OPENAI: ${{ secrets.OPENAI_API_KEY != '' }}
+        run: |
+          if [[ "$HAS_YOUTUBE" != true ]]; then echo "::error::Missing YOUTUBE_API_KEY"; exit 1; fi
+          if [[ "$HAS_OPENAI" != true ]]; then echo "::error::Missing OPENAI_API_KEY"; exit 1; fi
+      - name: Prepare verified videos before using OpenAI
+        id: videos
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: node scripts/ptd_global_videos.mjs
+      - name: Write and independently review one edition
+        id: news
+        env:
+          PTD_PREVIEW_REPORT: '1'
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          PTD_VERIFIED_NEWS_MODEL: ${{ vars.PTD_VERIFIED_NEWS_MODEL || 'gpt-6.3-astra' }}
+        run: node scripts/ptd_verified_news.mjs
+      - name: Reject an empty, incomplete or stale edition
+        id: gate
+        run: node scripts/ptd_audit.mjs preview
+      - name: Return a result only to the isolated preview branch
+        if: always() && !cancelled()
+        env:
+          PTD_STATUS: ${{ steps.tests.outcome }} ${{ steps.keys.outcome }} ${{ steps.videos.outcome }} ${{ steps.news.outcome }} ${{ steps.gate.outcome }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" =~ ^refs/heads/ptd-check-[a-f0-9]{16}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I -B return_result.py
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f -- result.json
+          git commit --only -m 'Report PTD preview checks without publishing' -- result.json
+          git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' push origin "HEAD:$GITHUB_REF"

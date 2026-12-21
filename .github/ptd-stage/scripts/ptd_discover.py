@@ -1,0 +1,357 @@
+"""Find direct, publicly readable evidence before either editorial request.
+
+Only the fixed sections supplied by the publisher script and their same-host
+article links can be read. Nothing from a model or the existing feed is a
+request target. Section titles rank leads and never count as evidence.
+"""
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+import datetime as dt
+import importlib.util
+from itertools import combinations
+import json
+import hashlib
+from pathlib import Path
+import re
+import sys
+import time
+import unicodedata
+from urllib.parse import urljoin, urlsplit
+
+# Python runs in isolated mode. Load exactly the adjacent checked-in reader.
+spec = importlib.util.spec_from_file_location("ptd_reader", Path(__file__).with_name("ptd_source_pages.py"))
+r = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+
+MAX_ARTICLES = 64
+PER_HOST = 5
+HORIZON = 195
+EXCLUDE = re.compile(r"/(?:login|signin|shop|author|tag|topic|video|videos|podcast|live|liveblog|"
+                     r"opinion|analysis|comment|sponsored|advertorial|search|gallery|photos|"
+                     r"account|logout|settings|signup|privacy|subscribe|offers|donate|contact|register)(?:/|$)|"
+                     r"\.(?:xml|json|rss|svg|jpeg|jpg|webp|gif|png|mp4|pdf|zip)$", re.I)
+STOP = set("""about after against ahead amid among another around back before being behind breaking
+business could down during first following from have into international just last latest live more most
+near news next over people report reports said says season second since some than that their them then
+there these they this those time today under what where when which while will with world year years
+story watch read click article full here video view open headlines updates update hours minute minutes
+sunday monday tuesday wednesday thursday friday saturday january february march april june july august
+september october november december been both each also even gave give many much
+other still such took very were whose would should told week earlier later recently several
+almost least through between across including without because according along despite until again
+and the for are its but""".split())
+
+# These words may be useful in an article but shared boilerplate and a
+# news category are insufficient for matching two accounts of an event.
+GENERAL = set("""government official source local public international country state minister president
+regional national city police prime leader authority chief office spokesperson statement reporter
+press agency court company killed death toll people person injured wound missing update
+breaking said major time area part place month early late former number confirmed announced
+event access service security technology continue highest high lower important issue situation
+million billion percent reuters associated agence afp anadolu xinhua""".split())
+
+
+def singular(w):
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 4 and w.endswith("s") and not w.endswith(("ss", "us", "is")):
+        return w[:-1]
+    return w
+
+
+def tokens(value):
+    text = unicodedata.normalize("NFKD", value)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    words = re.findall(r"[a-z]{4,}|[0-9]{2,}", text.casefold())
+    words += [w.lower() for w in re.findall(r"\b[A-Z]{2,3}\b", text)]
+    return {singular(w) for w in words if w not in STOP and not re.fullmatch(r"20\d\d", w)}
+
+
+def specific(terms):
+    return {w for w in terms - GENERAL if w.isalpha() and len(w) >= 3}
+
+
+def address(base, href, hosts):
+    if (not href or len(href) > 1500 or href.startswith("//") or
+            re.search(r"[\x00-\x20\\#?\x7f]|(?:^|/)\.{1,2}(?:/|$)", href)):
+        return None
+    try:
+        url = urljoin(base, href)
+        u = r.checked_url(url, hosts)
+        if (u.netloc != urlsplit(base).netloc or url == base or EXCLUDE.search(u.path)
+                or len(u.path) < 12 or (u.path.count("/") < 2 and "-" not in u.path)):
+            return None
+        return url
+    except (ValueError, r.Hold):
+        return None
+
+
+class Section(r.Article):
+    def __init__(self, base, hosts):
+        super().__init__()
+        self.base, self.hosts = base, hosts
+        self.links, self.capture = {}, None
+
+    def handle_starttag(self, tag, attrs):
+        super().handle_starttag(tag, attrs)
+        if tag == "a":
+            self.capture = None
+            a = dict(attrs)
+            if (len(self.links) >= 50 or not self.stack or self.stack[-1][1] or
+                    {"sponsored", "ugc", "nofollow"}.intersection((a.get("rel") or "").lower().split())):
+                return
+            url = address(self.base, a.get("href"), self.hosts)
+            if url:
+                self.capture = (url, [])
+
+    def handle_data(self, value):
+        super().handle_data(value)
+        if self.capture and self.stack and not self.stack[-1][1]:
+            self.capture[1].append(value)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.capture:
+            url, parts = self.capture
+            self.capture = None
+            label = r.tidy(" ".join(parts))
+            if 20 <= len(label) <= 380 and len(tokens(label)) >= 2:
+                self.links.setdefault(url, label[:200])
+        super().handle_endtag(tag)
+
+    def leads(self, html):
+        self.feed(html)
+        self.close()
+        if self.restricted or r.GATED.search(r.tidy(" ".join(self.visible))):
+            raise r.Hold("restricted")
+        if self.canonical and urljoin(self.base, self.canonical) != self.base:
+            raise r.Hold("canonical_mismatch")
+        return self.links
+
+
+class Publisher:
+    """One worker per host. A refusal ends access to that host for the run."""
+    def __init__(self, section, hosts, deadline):
+        self.section, self.hosts, self.deadline = section, hosts, deadline
+        self.host = r.checked_url(section, hosts).hostname
+        self.rules, self.stopped = None, False
+        self.counts, self.links = Counter(), {}
+        self.requests = 0
+
+    def fetch(self, url):
+        u = r.checked_url(url, self.hosts)
+        if self.stopped or u.hostname != self.host or u.query:
+            raise r.Hold("unsafe_url")
+        delay = r.robots_delay(self.rules, u.path)
+        if time.monotonic() + delay + 8 > self.deadline:
+            raise r.Hold("budget")
+        time.sleep(delay)
+        return r.get(self.host, u.path)
+
+    def load(self):
+        try:
+            if time.monotonic() + 8 > self.deadline:
+                raise r.Hold("budget")
+            self.rules = r.get(self.host, "/robots.txt", True)
+            self.links = Section(self.section, self.hosts).leads(self.fetch(self.section))
+            self.counts["leads"] = len(self.links)
+        except r.Hold as exc:
+            self.counts["index_" + exc.args[0]] += 1
+        except Exception:
+            self.counts["index_network" if self.rules is not None else "robots_unknown"] += 1
+        return self
+
+    def read(self, url, now):
+        if url not in self.links or self.stopped or self.requests >= PER_HOST:
+            return None
+        self.requests += 1
+        try:
+            row = r.extract(self.fetch(url), url, None, as_of=now)
+            row["section"] = self.section
+            self.counts["read"] += 1
+            return row
+        except r.Hold as exc:
+            failure = exc.args[0]
+        except Exception:
+            failure = "network"
+        self.counts[failure] += 1
+        if failure in {"access_denied", "unsafe_address", "network", "budget"}:
+            self.stopped = True
+        return None
+
+
+def overlaps(labels, pages=None):
+    """Sparse term index. A match is a reason to read, never to publish."""
+    words = [tokens(label) for label in labels]
+    if pages:
+        # A report can supply names absent from its teaser. Look for these
+        # only in links already observed on another approved index.
+        for i, p in pages.items():
+            words[i] |= specific(tokens(p["heading"] + " " + " ".join(p["lines"][:2])[:650]))
+    containing = defaultdict(list)
+    for index, terms in enumerate(words):
+        for term in terms:
+            containing[term].append(index)
+    weights = Counter()
+    for term, indexes in containing.items():
+        if len(indexes) > max(24, len(labels) // 8):
+            continue
+        for a, b in combinations(indexes, 2):
+            weights[a, b] += 1
+    matches = []
+    for (a, b), count in weights.items():
+        shared = words[a] & words[b]
+        if count < 2 or not specific(shared):
+            continue
+        ratio = count / len(words[a] | words[b])
+        score = min(count, 7) + 2 * ratio + min(len(specific(shared)), 4)
+        # Do not spend the first wave on identical syndicated headlines.
+        if ratio >= .86:
+            score *= .35
+        # Reward distinctive corroborating names across desks and avoid
+        # re-reading a large cluster of nearly identical syndicated leads.
+        score += sum(1 / len(containing[t]) for t in specific(shared))
+        matches.append((-score, a, b))
+    return [(a, b) for _, a, b in sorted(matches)]
+
+
+def event_pairs(rows):
+    """Rank candidates, never certify reporting independence or a fact."""
+    features = []
+    for row in rows:
+        body = " ".join(row["lines"][:6])
+        heading = specific(tokens(row["heading"]))
+        lead = specific(tokens(row["lines"][0]))
+        terms = specific(tokens(body))
+        names = specific(tokens(" ".join(re.findall(r"\b[A-Z][A-Za-z]{2,}\b", body))))
+        features.append((heading, lead, terms, names))
+    pairs = []
+    for a, b in combinations(range(len(rows)), 2):
+        if rows[a]["section"] == rows[b]["section"]:
+            continue
+        ha, la, ta, na = features[a]
+        hb, lb, tb, nb = features[b]
+        common = ta & tb
+        # Each report must support the connection in visible body text.
+        # A shared name alone, or two interesting headlines, cannot do so.
+        anchors = common & (ha | hb)
+        focus = common & (ha | la) & (hb | lb)
+        names = common & na & nb
+        if (len(common) < 3 or not focus or not anchors or
+                (not names and len(common) < 5)):
+            continue
+        score = (3 * min(len(focus), 5) + 2 * min(len(names), 4) +
+                 min(len(anchors), 5) + min(len(common), 10))
+        pairs.append((-score, a, b))
+    return [(a, b) for _, a, b in sorted(pairs)]
+
+
+def third_accounts(leads, pages, checked, candidates):
+    """Reserve at most two reads in a later wave for possible third accounts.
+
+    A lead must connect to two different already-read outlets whose article
+    bodies match. The third article still has to pass every ordinary check.
+    """
+    if len(pages) < 2:
+        return []
+    indexes = list(pages)
+    matches = event_pairs([pages[i] for i in indexes])
+    if not matches:
+        return []
+    links = defaultdict(dict)
+    for rank, (a, b) in enumerate(candidates):
+        if b in pages:
+            a, b = b, a
+        if a in pages and b not in checked:
+            outlet = leads[b][0]
+            if not outlet.stopped and outlet.requests < PER_HOST:
+                links[a][b] = rank
+    result, outlets, covered = [], set(), set()
+    for i, j in matches:
+        a, b = indexes[i], indexes[j]
+        if a in covered or b in covered:
+            continue
+        choices = links[a].keys() & links[b].keys()
+        for k in sorted(choices, key=lambda k: (links[a][k]+links[b][k], k)):
+            host = leads[k][0]
+            if host in outlets or host in (leads[a][0], leads[b][0]):
+                continue
+            if any(tokens(leads[k][2]) == tokens(leads[q][2]) for q in (a, b)):
+                continue
+            result.append((a, k))
+            outlets.add(host)
+            covered.update((a, b))
+            break
+        if len(result) == 2:
+            break
+    return result
+
+
+def discover(request):
+    now = dt.datetime.fromisoformat(request["now"].replace("Z", "+00:00"))
+    if now.tzinfo is None:
+        raise ValueError("Missing time zone")
+    now = now.astimezone(dt.timezone.utc)
+    sections, hosts = request["sections"], request["domains"]
+    if not (2 <= len(sections) <= 40 and 1 <= len(hosts) <= 100):
+        raise ValueError("Invalid section batch")
+    deadline = time.monotonic() + HORIZON
+    sites = [Publisher(url, hosts, deadline) for url in sections]
+    if len({p.host for p in sites}) != len(sites):
+        raise ValueError("Repeated publisher host")
+    prior = set(request.get("exclude", []))
+    used = set(request.get("exclude_keys", []))
+    pages, checked = {}, set()
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        list(pool.map(Publisher.load, sites))
+        leads = [(p, url, label) for p in sites for url, label in p.links.items() if url not in prior
+                 and hashlib.sha256(url.encode()).hexdigest() not in used]
+        labels = [label for _, _, label in leads]
+        # Try an assortment of publishers. Later waves reuse good pages and
+        # seek alternatives if an outlet was inaccessible on the first wave.
+        while len(checked) < MAX_ARTICLES and time.monotonic() < deadline:
+            wave = {}
+            candidates = overlaps(labels, pages)
+            # First read distinct leads from distinct outlets. Only then
+            # use the remaining space for alternative accounts.
+            def priority(pair):
+                i, j = pair
+                same = leads[i][0] is leads[j][0]
+                return (same, sum(k in pages for k in pair))
+            reserve = third_accounts(leads, pages, checked, candidates)
+            for a, b in reserve + sorted(candidates, key=priority):
+                if leads[a][0] is leads[b][0]:
+                    continue
+                if any(i in checked and i not in pages for i in (a, b)):
+                    continue
+                need = [i for i in (a, b) if i not in checked and i not in wave.values()]
+                if not checked and any(i in wave.values() for i in (a, b)):
+                    continue
+                if not need or len(checked) + len(wave) + len(need) > MAX_ARTICLES:
+                    continue
+                if any(leads[i][0].stopped or leads[i][0].requests >= PER_HOST or
+                       leads[i][0] in wave for i in need):
+                    continue
+                for i in need:
+                    wave[leads[i][0]] = i
+                if len(wave) >= 10:
+                    break
+            if not wave:
+                break
+            jobs = {i: pool.submit(p.read, leads[i][1], now) for p, i in wave.items()}
+            for i, job in jobs.items():
+                checked.add(i)
+                page = job.result()
+                if page:
+                    pages[i] = page
+    rows = list(pages.values())
+    pairs = event_pairs(rows)
+    return {"pages": rows, "pairs": pairs, "checked": len(checked),
+            "sites": [{"section": p.section, "counts": dict(p.counts)} for p in sites]}
+
+
+if __name__ == "__main__":
+    try:
+        data = json.loads(sys.stdin.buffer.read(512_000).decode("utf-8"))
+        sys.stdout.write(json.dumps(discover(data), ensure_ascii=True))
+    except Exception:
+        sys.exit("Publisher discovery could not be completed.")

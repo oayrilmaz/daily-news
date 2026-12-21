@@ -1,0 +1,393 @@
+"""Offline tests. Publisher requests and DNS are disabled for the whole suite."""
+import contextlib
+from email.message import Message
+import importlib.util
+import io
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("reader", Path(__file__).with_name("ptd_source_pages.py"))
+r = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+URL = "https://www.bbc.com/news/fixture-library"
+DAY = "2026-12-19"
+JOB = {"url": URL, "date": DAY}
+META = '<meta property="article:published_time" content="2026-12-19T12:00:00Z">'
+PAGE = f"""<!doctype html><html><head>
+{META}<link rel="canonical" href="{URL}"></head><body>
+<header><p>A promotional message displayed in the masthead of the site is unrelated to this article.</p></header>
+<main><article><h1>Lyon opens its new reading room</h1>
+<script>alert('sensitive script material');</script>
+<p hidden>Hidden text does not form part of the visible description of a building or any story.</p>
+<p>Saturday was opening day for Lyon's public <b>library</b>, where readers could discover fiction &amp; science books.</p>
+<p>A crowd of families gathered outside the main doors just before the first book loans began. The ground floor is a quiet study area.</p>
+<aside><p>Other news that was also displayed on the same webpage must be excluded from the report.</p></aside>
+<div class="related"><p>This is the text of a related article which contains no support for the claims made.</p></div>
+</article></main></body></html>"""
+
+
+class Response:
+    def __init__(self, status=200, body=b"hello", content="text/html", extra=None):
+        self.headers = Message()
+        self.headers["Content-Type"] = content
+        for k, v in (extra or {}).items():
+            self.headers[k] = v
+        self.status = status
+        self._body = io.BytesIO(body)
+
+    def read(self, count):
+        return self._body.read(count)
+
+
+class ReaderTests(unittest.TestCase):
+    def test_wire_credits_beyond_first_visible_paragraphs(self):
+        for fragment, agency in [
+            ('<meta name="author" content="Reuters">', 'Reuters'),
+            ('<meta name="article:author" content="Associated Press">', 'AP'),
+            ('<header><span class="byline">By Reuters</span></header>', 'Reuters'),
+            ('<div class="article-byline">Reported by Agence France-Presse</div>', 'AFP'),
+            ('<script type="application/ld+json">{"@type":"NewsArticle",'
+             '"author":[{"name":"Reuters","@type":"Organization"}]}</script>', 'Reuters'),
+            ('<p>Reporting by Reuters.</p>', 'Reuters')
+        ]:
+            with self.subTest(fragment=fragment):
+                padding = '<div>' + 'Surrounding text. '*130 + '</div>'
+                html = PAGE.replace('</article>',padding+fragment+'</article>')
+                out = r.extract(html, URL, None, as_of=ANOW)
+                self.assertEqual(out['wires'], [agency])
+                self.assertEqual(out['lines'],r.extract(PAGE, URL, None, as_of=ANOW)['lines'])
+                self.assertNotIn('credits',out)
+
+    def test_arbitrary_metadata_is_not_an_attribution_or_evidence(self):
+        html = PAGE.replace('</article>', '<script type="application/ld+json">'
+            '{"@type":"NewsArticle","description":"Reuters text","image":{"author":"AP"},'
+            '"author":{"name":"Private fixture author"}}' + '</script></article>')
+        out=r.extract(html,URL,None,as_of=ANOW)
+        self.assertEqual(out['wires'],[])
+        self.assertNotIn('Private fixture author',str(out))
+
+    def test_public_body(self):
+        info = r.extract(PAGE, URL, DAY)
+        self.assertEqual(info["date"], DAY)
+        self.assertEqual(info["url"], URL)
+        self.assertEqual(len(info["lines"]), 2)
+        self.assertIn("public library", info["lines"][0])
+        self.assertIn("fiction & science", info["lines"][0])
+        self.assertEqual(set(info), {"status", "url", "heading", "lines", "date"})
+
+    def test_canonical_identity(self):
+        with self.assertRaisesRegex(r.Hold, "canonical_mismatch"):
+            r.extract(PAGE.replace(URL, URL+"-old"), URL, DAY)
+        self.assertEqual(r.extract(PAGE.replace(URL, "/news/fixture-library"), URL, DAY)["status"], "read")
+
+    def test_dated_article_without_standard_main_tags(self):
+        other = PAGE.replace(META,'<meta property="og:title" content="Example">').replace("<main>",'<div class="sf-detail-body"><span class="timestamp">19 December 2026</span>').replace("</main>","</div>").replace("<article>","").replace("</article>","")
+        other = other.replace("<h1>Lyon opens its new reading room</h1>", "")
+        info = r.extract(other, URL, DAY)
+        self.assertEqual(info["heading"], "Example")
+        self.assertEqual(len(info["lines"]),2)
+        with self.assertRaisesRegex(r.Hold, "date_mismatch"):
+            r.extract(other, URL, "2026-12-18")
+
+    def test_publication_date(self):
+        with self.assertRaisesRegex(r.Hold, "date_mismatch"):
+            r.extract(PAGE, URL, "2026-12-18")
+        with self.assertRaisesRegex(r.Hold, "metadata"):
+            r.extract(PAGE.replace(META, ""), URL, DAY)
+        jsonld = '<script type="application/ld+json">{"@graph":[{"@type":"NewsArticle","datePublished":"2026-12-18T22:00:00-05:00"}]}</script>'
+        self.assertEqual(r.extract(PAGE.replace(META, jsonld), URL, DAY)["status"], "read")
+        self.assertEqual(r.dates_for("2026-02-30"), set())
+
+    def test_no_hidden_or_paywalled_text(self):
+        for extra in ['<meta name="robots" content="nosnippet">', '<meta name="tdm-reservation" content="1">',
+                      '<p>Subscribe now to continue reading</p>', '<h3>Verify you are human</h3>',
+                      '<script type="application/ld+json">{"isAccessibleForFree":false}</script>']:
+            with self.assertRaisesRegex(r.Hold, "restricted"):
+                r.extract(PAGE.replace("<main>", "<main>"+extra), URL, DAY)
+
+    def test_empty_html_never_passes(self):
+        with self.assertRaisesRegex(r.Hold, "layout"):
+            r.extract("<html>"+META+"<article><h1>News</h1><p>Sign up!</p></article></html>", URL, DAY)
+        with self.assertRaisesRegex(r.Hold, "layout"):
+            r.extract(PAGE.replace("<article>", '<article style="display:none"><h1>News</h1>').replace("<main>", "<main><h1>News</h1>"), URL, DAY)
+
+    def test_robots(self):
+        for rule in ["Disallow: /news", "Disallow: /n*ibrary$", "Disallow: /news/%66ixture",
+                     "Disallow: /*?paywall", "Crawl-delay: 60", "Content-Signal: ai-input=no"]:
+            with self.assertRaises(r.Hold):
+                r.robots_delay("User-agent: *\n"+rule, "/news/fixture-library?paywall")
+        with self.assertRaisesRegex(r.Hold, "robots_denied"):
+            r.robots_delay("User-agent: Example\nUser-agent: PTDTodayEvidence\nDisallow: /", "/page")
+        self.assertEqual(r.robots_delay("User-agent: *\nDisallow: /admin/\nCrawl-delay: 2", "/news"), 2)
+        self.assertGreater(r.robots_delay("User-agent: *\nDisallow:", "/news"), 0)
+
+    def test_addresses(self):
+        for ip in ["0.0.0.0", "127.0.0.1", "192.168.0.1", "169.254.169.254", "::1",
+                   "::ffff:127.0.0.1", "fe80::1", "224.1.1.1", "2001:db8::1"]:
+            with patch.object(r.socket,"getaddrinfo",return_value=[(2,1,6,"",(ip,443))]):
+                with self.assertRaisesRegex(r.Hold, "unsafe_address"):
+                    r.addresses("www.bbc.com")
+        with patch.object(r.socket,"getaddrinfo",return_value=[(2,1,6,"",("8.8.8.8",443))]):
+            self.assertEqual(r.addresses("www.bbc.com")[-1],("8.8.8.8",443))
+
+    def test_safe_urls(self):
+        for url in ["https://bbc.com.evil.invalid/a","https://bbc.com:8010/a","https://private.bbc.com/news",
+                    "http://bbc.com/news", "https://user@bbc.com/news", "https://bbc.com//evil",
+                    "https://bbc.com/%2e%2e/secret","https://bbc.com/a?token=X","https://bbc.com/a%0A",
+                    "https://127.0.0.1/news", "https://bbc.com/login%2fetc", "https://bbc.com/a#other"]:
+            with self.assertRaises(r.Hold):
+                r.checked_url(url, ["bbc.com"])
+        self.assertEqual(r.checked_url(URL,["bbc.com"]).hostname,"www.bbc.com")
+
+    def test_http_does_not_follow_redirects_or_consume_denials(self):
+        with patch.object(r, "PublicHTTPS") as fake:
+            conn = fake.return_value
+            for code, failure in [(301,"redirect"),(302,"redirect"),(403,"access_denied"),(404,"missing_page"),(429,"access_denied"),(501,"network")]:
+                conn.getresponse.return_value=Response(status=code)
+                with self.assertRaisesRegex(r.Hold, failure):
+                    r.get("www.bbc.com", "/news")
+            self.assertEqual(conn.request.call_count,6)
+            self.assertEqual(conn.close.call_count,6)
+            for call in conn.request.call_args_list:
+                self.assertEqual(set(call.kwargs["headers"]),{"Accept-Encoding","User-Agent","Accept","Connection"})
+
+    def test_http_limits(self):
+        with patch.object(r,"PublicHTTPS") as fake:
+            conn=fake.return_value
+            for response, failure in [
+                    (Response(extra={"X-Robots-Tag":"noai"}),"restricted"),
+                    (Response(content="application/octet-stream"),"not_html"),
+                    (Response(extra={"TDM-Reservation":"1"}),"restricted"),
+                    (Response(body=b"A"*(r.MAX_HTML+1)),"too_large"),
+                    (Response(extra={"Content-Encoding":"gzip"}),"encoding")]:
+                conn.getresponse.return_value=response
+                with self.assertRaisesRegex(r.Hold,failure):
+                    r.get("www.bbc.com","/news")
+
+    def test_forbidden_or_unknown_robots_prevents_get(self):
+        for answer in [r.Hold("access_denied"),r.Hold("network"),"User-agent: *\nDisallow: /news"]:
+            with patch.object(r,"get",side_effect=[answer]) as get:
+                result=r.review_pages({"domains":["bbc.com"],"jobs":[JOB]})
+                self.assertNotEqual(result[0]["status"],"read")
+                self.assertEqual(get.call_count,1)
+                self.assertEqual(get.call_args.args[1],"/robots.txt")
+
+    def test_one_check_per_source(self):
+        calls=[]
+        def get(host, path, robots=False):
+            calls.append((host,path))
+            return "" if robots else PAGE.replace(URL,"https://"+host+path)
+        with patch.object(r,"get",side_effect=get),patch.object(r.time,"sleep"):
+            jobs=[JOB,{**JOB,"url":URL+"-2"},{**JOB,"url":"https://www.france24.com/en/example"}]
+            res=r.review_pages({"domains":["bbc.com","france24.com"],"jobs":jobs})
+        self.assertEqual({x["url"] for x in res if x["status"]=="read"},{j["url"] for j in jobs})
+        self.assertEqual(len(calls),5)
+        self.assertEqual(sum(p=="/robots.txt" for _,p in calls),2)
+
+    def test_rate_limiting(self):
+        with patch.object(r,"get",side_effect=["",r.Hold("access_denied")]) as get,patch.object(r.time,"sleep"):
+            rows=r.review_pages({"domains":["bbc.com"],"jobs":[JOB,{**JOB,"url":URL+"-2"}]})
+            self.assertEqual([x["status"] for x in rows],["access_denied","access_denied"])
+            self.assertEqual(get.call_count,2)
+
+
+import sys
+import datetime as dt
+
+dspec = importlib.util.spec_from_file_location("discover", Path(__file__).with_name("ptd_discover.py"))
+d = importlib.util.module_from_spec(dspec)
+dspec.loader.exec_module(d)
+
+ANOW = dt.datetime.fromisoformat("2026-12-19T18:00:00+00:00")
+FIXED_SECTIONS = ["https://apnews.com/sports", "https://www.aa.com.tr/en/world",
+                  "https://www.dawn.com/world", "https://www.arabnews.com/world"]
+REQUEST = {"now": ANOW.isoformat(), "sections": FIXED_SECTIONS,
+           "domains": ["apnews.com", "aa.com.tr", "dawn.com", "arabnews.com"], "exclude": []}
+
+
+def scenario(blocked=False):
+    calls = []
+    def fixture_get(host, path, robots=False):
+        calls.append((host, path))
+        if robots:
+            return "User-agent: *\nDisallow: /private/"
+        site = next(url for url in FIXED_SECTIONS if d.urlsplit(url).hostname == host)
+        if path == d.urlsplit(site).path:
+            return ('<main><a href="/article/library-saturday"><span>Lyon library opens reading room on Saturday</span></a>'
+                    '<a href="https://unknown.example/story/lyon">Lyon library opens reading room on Saturday</a>'
+                    '<a href="/private/library-saturday">Lyon opens a reading library for students on Saturday</a>'
+                    '<a href="https://arbitrary.apnews.com/article/unsafe">An invalid library hyperlink in Lyon city</a></main>')
+        if path != "/article/library-saturday":
+            raise AssertionError("unexpected network path")
+        if blocked or host == "apnews.com":
+            raise d.r.Hold("restricted")
+        if host == "www.dawn.com":
+            raise d.r.Hold("access_denied")
+        story = PAGE.replace(URL,"https://" + host + path)
+        if host == "www.arabnews.com":
+            story = f"""<html><head>{META}</head><body><main><h1>New library serves readers across Lyon</h1>
+            <p>The city of Lyon marked Saturday with the inauguration of a new building devoted to public reading and book loans.</p>
+            <p>Residents now have a place to read and borrow from the collection, with seating inside the library available during opening hours.</p>
+            </main></body></html>"""
+        return story
+    with patch.object(d.r, "get", side_effect=fixture_get), patch.object(d.time, "sleep"):
+        report = d.discover(REQUEST)
+    return report, calls
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_same_host_public_article_only(self):
+        section = FIXED_SECTIONS[0]
+        for href in ["https://private.apnews.com/article/fixture", "//apnews.com/article/fixture",
+                     "https://example.org/article/fixture", "https://apnews.com:444/article/fixture",
+                     "/article/hello-world?token=x", "/private/../article/story", "/video/interesting-sport",
+                     "/article/file.pdf", "/live/coverage-foreign", "/%2e%2e/private/file",
+                     "http://apnews.com/article/story", "/news#item", "javascript:void(0)"]:
+            self.assertIsNone(d.address(section, href, REQUEST["domains"]), href)
+        self.assertEqual(d.address(section,"/article/example",REQUEST["domains"]),
+                         "https://apnews.com/article/example")
+
+    def test_requires_visibility_and_honors_restrictions_on_section_itself(self):
+        element = '<a href="/article/fixture-story">Lyon library opens its main reading room</a>'
+        def capture(snippet):
+            return d.Section(FIXED_SECTIONS[0], REQUEST["domains"]).leads(snippet)
+        self.assertEqual(len(capture(element)), 1)
+        self.assertFalse(capture("<nav>"+element+"</nav>"))
+        self.assertFalse(capture("<div hidden>"+element+"</div>"))
+        self.assertFalse(capture(element.replace("<a ","<a rel='sponsored' ")))
+        with self.assertRaisesRegex(d.r.Hold,"restricted"):
+            capture("<meta name='robots' content='noai'>"+element)
+        with self.assertRaisesRegex(d.r.Hold,"canonical_mismatch"):
+            capture("<link rel='canonical' href='/other'>"+element)
+
+    def test_no_date_guessing(self):
+        ok = r.extract(PAGE, URL, None, as_of=ANOW)
+        self.assertEqual(ok["date"], DAY)
+        for html, failure in [(PAGE.replace(META, ""),"metadata"),
+            (PAGE.replace("2026-12-19T12", "2026-12-19T23"),"outside_window"),
+            (PAGE.replace("2026-12-19T12", "2026-12-08T12"),"outside_window"),
+            (PAGE.replace(META, META+META.replace("12-19", "12-18")),"date_mismatch")]:
+            with self.assertRaisesRegex(r.Hold,failure):
+                r.extract(html,URL,None,as_of=ANOW)
+
+    def test_discovery_tries_alternatives_without_reusing_denied_text(self):
+        report,calls = scenario()
+        self.assertEqual(len(report["pages"]),2)
+        self.assertEqual(set(p["section"] for p in report["pages"]),{FIXED_SECTIONS[1],FIXED_SECTIONS[3]})
+        self.assertEqual(len(report["pairs"]),1)
+        self.assertEqual(sum(p=="/robots.txt" for h,p in calls),4)
+        self.assertTrue(all("private" not in p for h,p in calls))
+        self.assertEqual(len(calls),len(set(calls)))
+        self.assertLessEqual(report["checked"],32)
+        self.assertTrue(all(p["status"]=="read" for p in report["pages"]))
+
+    def test_all_restricted_results_in_no_candidates(self):
+        report,calls=scenario(True)
+        self.assertEqual(report["pages"],[])
+        self.assertEqual(report["pairs"],[])
+        self.assertEqual(len(calls),len(set(calls)))
+
+    def test_stops_at_prohibited_robots(self):
+        with patch.object(d.r,"get",return_value="User-agent: *\nDisallow: /") as get:
+            report=d.discover(REQUEST)
+            self.assertEqual(get.call_count,len(REQUEST["sections"]))
+            self.assertEqual(report["checked"],0)
+            self.assertTrue(all(s["counts"]["index_robots_denied"]==1 for s in report["sites"]))
+
+    def test_two_unrelated_headlines_do_not_trigger_article_reads(self):
+        self.assertFalse(d.overlaps(["Lyon builds new libraries this week","Broadway theatre returns with ballet"]))
+        self.assertFalse(d.overlaps(["latest world news today", "world news today latest"]))
+
+    def test_unrelated_events_with_the_same_generic_headline_words(self):
+        left = {"heading": "Death toll rises following earthquake in Chile", "section": "one",
+                "lines": ["Local authorities confirmed the death toll on Monday in Santiago.",
+                          "Firefighters reached a village beyond the hills of Valparaiso."]}
+        right = {"heading": "Death toll after flooding in Bangladesh", "section": "two",
+                 "lines": ["The death toll was confirmed on Monday by local authorities.",
+                           "A river burst its banks in the eastern part of Bangladesh."]}
+        self.assertEqual(d.event_pairs([left, right]), [])
+        self.assertEqual(d.event_pairs([left, {**right, "heading":left["heading"]}]), [])
+
+    def test_similar_details_later_in_body_are_found_even_when_leads_differ(self):
+        left = {"heading":"Lyon prepares its riverside campus", "section":"one",
+                "lines":["Volunteers gathered for a private breakfast in Lyon.",
+                         "Students attended a workshop with their teachers.",
+                         "Saturday marked the opening of the Marais library with bilingual books."]}
+        right = {"heading":"Lyon residents visit Marais library", "section":"two",
+                 "lines":["Families came from a dozen nearby villages to Lyon.",
+                          "The shelves at Marais library feature bilingual books for children."]}
+        self.assertEqual(d.event_pairs([left,right]), [(0,1)])
+        self.assertEqual(d.event_pairs([left, {**right, "section":"one"}]), [])
+        self.assertEqual(d.event_pairs([left, {**right, "lines":right["lines"][:1]}]), [])
+
+    def test_newly_read_page_can_find_a_second_publisher_with_a_different_headline(self):
+        labels = ["Lyon station sees biggest change in decades", "Marais tramway begins weekend service"]
+        self.assertFalse(d.overlaps(labels))
+        read = {0:{"heading":labels[0], "lines":["Marais tramway begins operations in Lyon on Saturday."]}}
+        self.assertEqual(d.overlaps(labels,read),[(0,1)])
+
+    def test_syndicated_headlines_do_not_monopolize_the_first_reads(self):
+        labels = ["London plans riverside regeneration scheme",
+                  "London plans riverside regeneration scheme",
+                  "London presents riverside regeneration designs for residents"]
+        ranked = d.overlaps(labels)
+        self.assertEqual(ranked[-1], (0,1))
+        self.assertNotEqual(ranked[0], (0,1))
+
+    def test_follow_up_read_requires_a_third_outlet_and_two_matching_articles(self):
+        pages = dict(enumerate(scenario()[0]["pages"]))
+        hosts = [d.Publisher(url, REQUEST["domains"], 0) for url in FIXED_SECTIONS]
+        leads = [(hosts[0], "a", "Lyon library opens reading room"),
+                 (hosts[1], "b", "Marais library opens in Lyon"),
+                 (hosts[2], "c", "Lyon library hours for residents"),
+                 (hosts[3], "d", "Lyon library opens reading room"),
+                 (hosts[0], "e", "Lyon library attracts visitors")]
+        candidates = d.overlaps([x[2] for x in leads], pages)
+        def choose(p=pages, checked={0, 1}, pairs=candidates):
+            return d.third_accounts(leads, p, checked, pairs)
+        self.assertEqual(choose(), [(0, 2)])
+        self.assertFalse(choose(checked={0, 1, 2}))
+        self.assertFalse(choose(pairs=[(0, 2)]))
+        self.assertFalse(choose(p={0:pages[0]}))
+        self.assertFalse(choose(p={0:pages[0],1:{**pages[1],"lines":["A tram in Paris."]}}))
+        hosts[2].requests=d.PER_HOST
+        self.assertFalse(choose())
+        hosts[2].requests=0
+        hosts[2].stopped=True
+        self.assertFalse(choose())
+
+    def test_limit_batch_to_five_per_publisher_and_64_overall(self):
+        domains = ["bbc.com","dawn.com","nasa.gov","who.int","apnews.com","arstechnica.com",
+                   "europa.eu","aljazeera.com","theguardian.com","theverge.com"]
+        calls = []
+        def fake(host,path,robots=False):
+            calls.append((host,path))
+            if robots:
+                return ""
+            if path=="/world":
+                return "".join(f'<a href="/article/test-event-{i}">Lyon library opens district{chr(97+i)} reading{chr(97+i)} Saturday</a>' for i in range(16))
+            return PAGE.replace(URL,"https://"+host+path)
+        with patch.object(d.r,"get",side_effect=fake),patch.object(d.time,"sleep"):
+            result=d.discover({**REQUEST,"sections":["https://"+h+"/world" for h in domains],"domains":domains})
+        reads=d.Counter(host for host,path in calls if path.startswith("/article/"))
+        self.assertTrue(reads)
+        self.assertLessEqual(max(reads.values()),5)
+        self.assertLessEqual(sum(reads.values()),64)
+        self.assertEqual(len(calls),len(set(calls)))
+        self.assertEqual(result["checked"],sum(reads.values()))
+
+
+if __name__=="__main__":
+    with contextlib.ExitStack() as stack:
+        for name in ("getaddrinfo","create_connection","socket"):
+            stack.enter_context(patch.object(r.socket,name,side_effect=AssertionError("Network forbidden in tests")))
+        for name in ("getaddrinfo", "create_connection", "socket"):
+            stack.enter_context(patch.object(d.r.socket, name, side_effect=AssertionError("Network forbidden in tests")))
+        if sys.argv[1:] == ["--emit-fixture"]:
+            print(d.json.dumps(scenario()[0]))
+            raise SystemExit(0)
+        summary=unittest.main(exit=False)
+        if not summary.result.wasSuccessful():
+            raise SystemExit(1)
+        print(summary.result.testsRun, "page fixtures passed")
