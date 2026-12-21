@@ -2,60 +2,58 @@ name: Notify Bing / IndexNow
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
       - "**/*.html"
       - "indexnow-key.txt"
       - "scripts/indexnow_submit.mjs"
+      - "scripts/indexnow_submit.test.mjs"
+      - ".github/workflows/indexnow.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/indexnow_submit.mjs"
+      - "scripts/indexnow_submit.test.mjs"
       - ".github/workflows/indexnow.yml"
   workflow_dispatch:
+    inputs:
+      recover_pr8:
+        description: "Retry the missed PR #8 changes instead of the usual pages"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# One update must never interrupt a different update halfway through its batches.
 concurrency:
-  group: ptdtoday-indexnow
-  cancel-in-progress: true
+  group: ptdtoday-indexnow-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   submit:
+    name: ${{ github.event_name == 'pull_request' && 'Test IndexNow (offline)' || 'submit' }}
+    if: github.repository == 'oayrilmaz/daily-news'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-
+    timeout-minutes: 10
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 2
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@v6
         with:
           node-version: "24"
-
-      - name: Validate IndexNow script
-        run: node --check scripts/indexnow_submit.mjs
-
-      - name: Find changed public HTML pages
-        id: changed
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            printf 'files=%s\n' "index.html cosmos-discoveries.html cosmos.html intelligence.html media.html groups.html support.html" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          BEFORE="${{ github.event.before }}"
-          AFTER="${{ github.sha }}"
-
-          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
-            BEFORE="${AFTER}^"
-          fi
-
-          FILES="$(git diff --name-only --diff-filter=ACDMRT "$BEFORE" "$AFTER" -- '*.html' | tr '\n' ' ' | xargs)"
-          printf 'files=%s\n' "$FILES" >> "$GITHUB_OUTPUT"
-
-      - name: Submit changed URLs to IndexNow
-        if: ${{ steps.changed.outputs.files != '' }}
-        run: node scripts/indexnow_submit.mjs ${{ steps.changed.outputs.files }}
+          package-manager-cache: false
+      - name: Test changed paths and batches without submitting
+        run: node --test scripts/indexnow_submit.test.mjs
+      - name: Notify IndexNow of changes on main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: node scripts/indexnow_submit.mjs --push
+      - name: Manually notify IndexNow
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        env:
+          RECOVER_PR8: ${{ inputs.recover_pr8 }}
+        run: node scripts/indexnow_submit.mjs --manual
