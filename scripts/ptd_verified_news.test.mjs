@@ -1,6 +1,6 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync,readFileSync,writeFileSync,mkdirSync,existsSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import {generate as runPipeline,validate,provenance,page,EVIDENCE,DOMAINS} from './ptd_verified_news.mjs';
+import {test} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync,readFileSync,writeFileSync,mkdirSync,existsSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import {replayEdition as runPipeline,validate,provenance,page,EVIDENCE,DOMAINS} from './ptd_verified_news.mjs';
 // Existing tests use the exact-URL hosted review path, with offline technical page fixtures.
-const generate=(root,now,ask)=>runPipeline(root,now,ask,getReport);
+const generate=(root,now,ask=searchAPI)=>runPipeline(root,now,ask,getReport);
 const now=Date.parse('2026-12-19T18:00:00Z'),a='https://www.bbc.com/news/fixture-library',b='https://www.france24.com/en/fixture-library';
 const sources=[{url:a,date:'2026-12-19',kind:'reporting'},{url:b,date:'2026-12-19',kind:'reporting'}];
 const draft={title:'Lyon opens a municipal library for local residents',event_date:'2026-12-19',place:'Lyon, France',topic:'Education',countries:['FR'],sources,paragraphs:[{text:'Local residents in Lyon gained access to a new municipal library on Saturday, according to two reports.',refs:[1,2]},{text:'The reports describe a public facility that provides reading space and access to books for the community.',refs:[1,2]}],why_it_matters:'',why_refs:[]};
@@ -281,4 +281,166 @@ test('replay of the screenshot counts with no new page proof is still rejected, 
     {...approval,id:3,reason:'unsupported_claim',approved:false,checked_source_ids:[]}]},seen:opened};
   await assert.rejects(runPipeline(r,now,ask,getReport),/5 drafted, 3 passed.*3\/6 exact.*missing direct page evidence \(2\).*claim not supported \(1\)/);
   assert.equal(readFileSync(f,'utf8'),previous);assert(!existsSync(join(r,'ai-news')));
+});
+
+import {generate as publish, sectionsFor} from './ptd_verified_news.mjs';
+
+// These exercise the live entry point with no network. The Python fixture
+// drives the real parser, robot policies, matching and publisher reader.
+function directReport(){
+  const [program,...prefix]=process.platform==='win32'?['py','-3.13']:['python3'];
+  const testFile=fileURLToPath(new URL('./test_ptd_source_pages.py',import.meta.url));
+  return JSON.parse(execFileSync(program,[...prefix,'-I','-B',testFile,'--emit-fixture'],{
+    encoding:'utf8',timeout:15000,env:{PATH:process.env.PATH,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{})}
+  }));
+}
+const verifiedFixture=directReport();
+function currentReport(){return structuredClone(verifiedFixture);}
+const directDraft={...draft,sources:[{page_id:'P1',kind:'reporting'},{page_id:'P2',kind:'reporting'}]};
+
+test('all three rotations stay on approved hosts, one section per publisher',()=>{
+  for(let i=0;i<24;i+=8){
+    const sites=sectionsFor(Date.UTC(2026,11,20,i));
+    assert(sites.length<=28&&sites.length>=2);
+    assert.equal(sites.length,new Set(sites.map(s=>new URL(s).hostname)).size);
+    for(const s of sites){
+      const u=new URL(s);
+      assert.equal(u.protocol,'https:');
+      assert(DOMAINS.includes(u.hostname.replace(/^www\./,'')));
+      assert(!u.username&&!u.port&&!u.search&&!u.hash);
+    }
+  }
+});
+
+test('run 6 status replay: two unsafe URLs and four restricted pages cost zero calls and preserve prior news',async t=>{
+  const dir=root(t),logs=[];mkdirSync(join(dir,'data'));
+  const prior='{"version":1,"public_only":true,"items":[]}\n';
+  const f=join(dir,'data/ptd-ai-news.json');writeFileSync(f,prior);
+  writeFileSync(join(dir,'sitemap-ptd-news.xml'),'original');
+  let calls=0;
+  t.mock.method(console,'log',(...args)=>logs.push(args.join(' ')));
+  const unavailable=()=>({sites:[{section:sectionsFor(now)[0],counts:{unsafe_url:2,restricted:4}}],
+    checked:6,pages:[],pairs:[]});
+  await assert.rejects(publish(dir,now,()=>{calls++;},unavailable),/No usable pair.*No AI request made/);
+  assert.match(logs.join(' '),/unsafe_url=2 restricted=4/);assert.equal(calls,0);
+  assert.equal(readFileSync(f,'utf8'),prior);
+  assert.equal(readFileSync(join(dir,'sitemap-ptd-news.xml'),'utf8'),'original');
+  assert(!existsSync(join(dir,'ai-news')));
+});
+
+test('Python discovery through feed and sitemap uses two bounded requests with no web tools',async t=>{
+  const dir=root(t),calls=[],steps=[],logs=[];
+  const data=currentReport();
+  data.pages[0].lines.push('PRIVATE_MARKER A sentence for the test of private evidence handling only.');
+  t.mock.method(console,'log',(...args)=>logs.push(args.join(' ')));
+  mockApi(t,body=>{
+    const name=body.text.format.name;
+    calls.push(body);steps.push(name);
+    const input=JSON.parse(body.input[1].content);
+    assert.equal(body.store,false);assert.equal(body.tools,undefined);
+    assert.equal(body.max_output_tokens,10000);
+    if(name==='ptd_write_from_sources'){
+      assert(!('prior' in input));assert(!JSON.stringify(input).includes('https://'));
+      assert.deepEqual(input.candidate_pairs,[['P1','P2']]);
+      assert.deepEqual(input.pages.map(p=>p.id),['P1','P2']);
+      for(const p of input.pages)assert(p.passages.reduce((n,s)=>n+s.text.length,0)<=800);
+      assert.deepEqual(body.text.format.schema.properties.stories.items.properties.sources.items.properties.page_id.enum,['P1','P2']);
+      return completed({stories:[directDraft]},[]);
+    }
+    assert.equal(name,'ptd_review_from_sources');
+    assert.equal(input.drafts.length,1);
+    assert.deepEqual(input.drafts[0].sources.map(s=>s.url),data.pages.map(s=>s.url));
+    return completed({reviews:[passageApproval]},[]);
+  });
+  const result=await publish(dir,now,searchAPI,req=>{steps.push('publisher checks');assert.equal(req.now,new Date(now).toISOString());return data;});
+  assert.deepEqual(steps,['publisher checks','ptd_write_from_sources','ptd_review_from_sources']);
+  assert.equal(result.added.length,1);
+  const item=result.added[0];
+  assert.equal(item.evidence,'source_review_v2');
+  const html=readFileSync(join(dir,item.share.slice(1)),'utf8');
+  assert(html.includes(data.pages[0].url)&&html.includes(data.pages[1].url));
+  const feed=readFileSync(join(dir,'data/ptd-ai-news.json'),'utf8');
+  assert.deepEqual(JSON.parse(feed).items,[item]);
+  const xml=readFileSync(join(dir,'sitemap-ptd-news.xml'),'utf8');
+  assert(xml.includes(item.share));
+  const publicOutput=[feed,html,xml,...logs].join(' ');
+  for(const token of ['PRIVATE_MARKER','D1S2.2','possible_wire_credits','candidate_pairs','P1.1'])assert(!publicOutput.includes(token));
+  await assert.rejects(publish(dir,now+1000,searchAPI,currentReport),/No usable pair/);
+  assert.equal(calls.length,2);assert.equal(readFileSync(join(dir,'data/ptd-ai-news.json'),'utf8'),feed);
+});
+
+test('one readable URL, repetition, a common wire or two copies do not trigger any model request',async t=>{
+  for(const edit of [
+    r=>{r.pairs=[];r.pages.pop();},
+    r=>{r.pages[1].section=r.pages[0].section;r.pages[1].url=r.pages[0].url+'-other';},
+    r=>{r.pages[0].wires=['AP'];r.pages[1].wires=['Associated Press'];},
+    r=>{r.pages[1].lines=r.pages[0].lines;},
+    r=>{r.pages[1].heading=r.pages[0].heading;},
+    r=>{r.pages[1].date='2026-12-15';},
+    r=>{r.pages[0].section='https://www.euronews.com/business';r.pages[0].url='https://www.euronews.com/story/example';r.pages[1].section='https://www.africanews.com/news/';r.pages[1].url='https://www.africanews.com/story/example';}
+  ]){
+    const report=currentReport();edit(report);
+    await assert.rejects(publish(root(t),now,()=>assert.fail('AI request'),()=>report),/No usable pair/);
+  }
+});
+
+test('unknown host, missing body, wrong section, date, access status or forged index cannot reach writer',async t=>{
+  for(const edit of [
+    r=>{r.pages[0].url='https://user.aa.com.tr/unknown';},
+    r=>{r.pages[0].section='https://www.aa.com.tr/unlisted';},
+    r=>{r.pages[1].lines=[];},
+    r=>{r.pages[0].date='2026-12-22';},
+    r=>{r.pages[0].status='restricted';},
+    r=>{r.pairs=[[0,1000]];},
+    r=>{r.pages[1].url=r.pages[0].url;},
+  ]){
+    const report=currentReport();edit(report);
+    await assert.rejects(publish(root(t),now,()=>assert.fail('unexpected model request'),()=>report),
+      /Invalid publisher page|incomplete article|Invalid discovery/);
+  }
+});
+
+test('one invented page ID, an unpaired selection or unsupported draft cannot cause a review charge',async t=>{
+  for(const ids of [['P1','P3'],['P1','P1'],['P2','P1'],['P2']]){
+    let calls=0;const dir=root(t);
+    const bad={...directDraft,sources:ids.map(page_id=>({kind:'reporting',page_id}))};
+    await assert.rejects(publish(dir,now,()=>{calls++;return {value:{stories:[bad]}};},currentReport),/unrecognized evidence pair/);
+    assert.equal(calls,1);assert(!existsSync(join(dir,'ai-news')));
+  }
+});
+
+test('independent review still rejects mismatched, unsupported or absent source evidence',async t=>{
+  for(const record of [{...passageApproval,approved:false,reason:'unsupported_claim'},
+    {...passageApproval,checked_source_ids:['D2S1','D1S2']},
+    {...passageApproval,supporting_passages:['D1S1.1']},approval]){
+    const dir=root(t);
+    const ask=async (_sys,_input,_format,name)=>name==='ptd_write_from_sources'?
+      {value:{stories:[directDraft]}}:{value:{reviews:[record]},seen:new Map(verifiedFixture.pages.map(p=>[p.url,{opened:true}]))};
+    await assert.rejects(publish(dir,now,ask,currentReport),/No independently reviewed drafts approved/);
+    assert(!existsSync(join(dir,'data/ptd-ai-news.json')));
+  }
+});
+
+test('a valid pair survives an unrelated invalid draft and a denied third source',async t=>{
+  const dir=root(t);
+  const wrong={...directDraft,sources:[directDraft.sources[0],{page_id:'P9',kind:'reporting'}]};
+  const ask=async(_s,i,_f,n)=>{
+    if(n==='ptd_write_from_sources')return {value:{stories:[wrong,directDraft]}};
+    assert.equal(i.drafts.length,1);
+    return {value:{reviews:[passageApproval]}};
+  };
+  const edition=await publish(dir,now,ask,currentReport);
+  assert.equal(edition.added.length,1);assert.equal(edition.added[0].title,draft.title);
+});
+
+test('production cap and errors preserve the no-retry policy',async t=>{
+  const dir=root(t);mkdirSync(join(dir,'data'));
+  const file=join(dir,'data/ptd-ai-news.json');
+  writeFileSync(file,JSON.stringify({version:1,public_only:true,items:[],verified_run_day:'2026-12-19',verified_runs_today:3}));
+  assert((await publish(dir,now,()=>assert.fail('unexpected model call'),()=>assert.fail('unexpected source read'))).skipped);
+  let calls=0;
+  mockApi(t,()=>{calls++;return Response.json({error:{code:'rate_limit_exceeded',message:'PRIVATE_MARKER'}},{status:429});});
+  await assert.rejects(publish(root(t),now,searchAPI,currentReport),
+    e=>/Drafting HTTP 429/.test(e.message)&&!e.message.includes('PRIVATE_MARKER'));
+  assert.equal(calls,1);
 });
