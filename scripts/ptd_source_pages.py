@@ -283,7 +283,7 @@ class Article(HTMLParser):
                 break
 
 
-def extract(html, url, date):
+def extract(html, url, date, *, as_of=None):
     doc = Article()
     doc.feed(html)
     doc.close()
@@ -296,6 +296,26 @@ def extract(html, url, date):
     dates = [v for raw in doc.dates if (v := dates_for(raw))]
     if not dates:
         dates = [v for raw in doc.visible_dates if (v := dates_for(raw))]
+    # Discovery obtains publication dates from the publisher. Never infer a
+    # date from a URL, section timestamp, a model or the current time.
+    if as_of is not None:
+        if not dates:
+            raise Hold("metadata")
+        common = set.intersection(*dates)
+        if not common:
+            raise Hold("date_mismatch")
+        eligible = [d for d in common if 0 <= (as_of.date() - dt.date.fromisoformat(d)).days <= 4]
+        if not eligible:
+            raise Hold("outside_window")
+        for value in doc.dates:
+            if dates_for(value):
+                moment = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+                if moment.tzinfo and moment > as_of:
+                    raise Hold("outside_window")
+        # Prefer the calendar date printed by the issuer when both its local
+        # day and the UTC day agree with all available timestamps.
+        date = next((raw[:10] for raw in doc.dates + doc.visible_dates
+                     if dates_for(raw) and raw[:10] in eligible), max(eligible))
     if dates and any(date not in options for options in dates):
         raise Hold("date_mismatch")
     # Some outlets put the headline inside the presentation header.
@@ -310,8 +330,16 @@ def extract(html, url, date):
         raise Hold("layout")
     # The review uses a bounded portion of visible text only. No JSON-LD
     # articleBody, descriptions, hidden text, links or images are returned.
-    return {"url": url, "status": "read", "date": date, "heading": doc.heading,
-            "lines": [s if len(s) <= 650 else s[:649].rsplit(" ", 1)[0] + "…" for s in lines[:12]]}
+    lines = [s if len(s) <= 650 else s[:649].rsplit(" ", 1)[0] + "…" for s in lines[:12]]
+    if any(len(s) < 45 for s in lines) or sum(map(len, lines)) < 200:
+        raise Hold("layout")
+    row = {"url": url, "status": "read", "date": date, "heading": doc.heading, "lines": lines}
+    if as_of is not None:
+        # A positive wire credit is an exclusion signal, never evidence of independence.
+        row["wires"] = sorted(set(re.findall(
+            r"\b(?:Reuters|Associated Press|AFP|Agence France-Presse|AP|Xinhua|Anadolu)\b",
+            " ".join(doc.visible)[:1800] + " " + lines[0])))
+    return row
 
 
 def read_group(group):
