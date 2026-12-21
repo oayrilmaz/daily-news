@@ -357,6 +357,12 @@ class DiscoveryTests(unittest.TestCase):
         hosts[2].stopped=True
         self.assertFalse(choose())
 
+    def test_distinct_world_topics_get_read_before_repeat_accounts(self):
+        labels=['Brussels car industry talks stall','Brussels talks on car industry fail',
+                'Brussels industry car talks continue','Kerch railway ferry update',
+                'Ferry serves Kerch railway passengers']
+        self.assertEqual(d.spread_events([(0,1),(0,2),(3,4)],labels),[(0,1),(3,4),(0,2)])
+
     def test_limit_batch_to_five_per_publisher_and_64_overall(self):
         domains = ["bbc.com","dawn.com","nasa.gov","who.int","apnews.com","arstechnica.com",
                    "europa.eu","aljazeera.com","theguardian.com","theverge.com"]
