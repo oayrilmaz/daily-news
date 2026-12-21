@@ -3,6 +3,7 @@
 import {readFileSync, readdirSync, existsSync, appendFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {readBriefing} from './ptd_briefing.mjs';
 import {isOriginal} from './ptd_original.mjs';
 import {page as articlePage} from './ptd_verified_news.mjs';
 import {page as videoPage} from './ptd_global_videos.mjs';
@@ -40,6 +41,12 @@ export function audit(root,mode='ongoing',now=Date.now()){
     const html=read(n.share.slice(1));
     requireCheck(html===articlePage(n),'Article does not match approved text');
   }
+  const briefs=readBriefing(root);
+  for(const n of briefs){
+    requireCheck(!listed.has(n.share)&&sections(n)&&recent(n.as_of,Infinity,now),'Invalid or overlapping briefing');
+    listed.add(n.share);
+    requireCheck(read(n.share.slice(1))===articlePage(n),'World brief differs from reviewed text');
+  }
   const videoFields='category channel channel_id countries id min_views_met published_at share title url verified_at';
   for(const v of videos.items){
     requireCheck(Object.keys(v).sort().join(' ')===videoFields&&sections(v)&&
@@ -58,11 +65,11 @@ export function audit(root,mode='ongoing',now=Date.now()){
   const expected=news.items.map(x=>'https://ptdtoday.com'+x.share);
   const locations=[...read('sitemap-ptd-news.xml').matchAll(/<loc>([^<]+)<\/loc>/g)].map(m=>m[1]);
   requireCheck(locations.length===expected.length&&locations.every((v,i)=>v===expected[i]),'Sitemap mismatch');
-  return {articles:news.items.length,videos:videos.items.length};
+  return {articles:news.items.length,videos:videos.items.length,...(briefs.length?{briefs:briefs.length}:{})};
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   const counts=audit(process.cwd(),process.argv[2]);
-  const note='Checked '+counts.articles+' approved articles and '+counts.videos+' verified video records. All reader pages match.';
+  const note='Checked '+counts.articles+' approved articles, '+(counts.briefs||0)+' dated world briefs and '+counts.videos+' verified video records. All reader pages match.';
   console.log(note);
   if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,note+'\n');
 }

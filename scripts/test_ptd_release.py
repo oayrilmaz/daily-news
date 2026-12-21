@@ -1,4 +1,5 @@
 """Checks used on pull requests and before committing a scheduled edition."""
+import hashlib
 import json
 import re
 import sys
@@ -16,7 +17,9 @@ def check_policy(root):
     timeline=(root/'assets/ptd-timeline.js').read_text(encoding='utf-8')
     banned=r'/(?:q|articles|s|ai|explore)/|/(?:media|archive|intelligence|article|room)\.html|ptd-archive-index|ptd-news-links|ptd-timeline-history|data/media\.json|data-lane="(?:questions|media|intelligence)"'
     assert not re.search(banned,html+timeline,re.I), "Legacy publication navigation or fetch"
-    assert 'ptd_original_v1' in timeline and 'ptd-ai-news.json' in timeline
+    assert 'ptd_original_v1' in timeline and 'ptd-world.js' in html
+    world=(root/'assets/ptd-world.js').read_text(encoding='utf-8')
+    assert 'ptd-ai-news.json' in world and 'ptd-world-briefs.json' in world and not re.search(banned,world,re.I)
     for name in ('ptd-reader-refresh','social-queue-builder','cosmos-autonomous-publish','cosmos-editorial-publish'):
         assert not (root/'.github/workflows'/(name+'.yml')).exists(),name+' can recreate retired pages'
     for name in ('data/media.json','data/news.json','data/ptd-archive-index.json','data/ptd-news-links.json',
@@ -51,12 +54,27 @@ def check_policy(root):
         assert ('https://ptdtoday.com'+path) in article
         for url in re.findall(r'(?i)(?:href|src|content)=["\']((?:https?:)?//[^"\']+)',article):
             assert urlsplit(url).netloc=='ptdtoday.com'
+    scheduled_pages=pages.copy()
+    bulletin=(root/'data/ptd-world-briefs.json').read_text(encoding='utf-8')
+    assert hashlib.sha256(bulletin.encode()).hexdigest()=='784e06186c213fe93fac03dc1fbe8e25c2f0f3b91d62798f5799173f3d8e73ea'
+    assert not re.search(r'https?:|www\.|"(?:sources|refs|why_refs|url|channel|evidence)"\s*:',bulletin,re.I)
+    issue=json.loads(bulletin)
+    assert issue['public_only'] is True and len(issue['items'])==12
+    for x in issue['items']:
+        path=x['share']
+        assert re.fullmatch('/ai-news/[a-f0-9]{24}\\.html',path) and path not in pages
+        assert x['visibility']=='public' and x['type']=='world_brief' and x['as_of']==issue['as_of']
+        page=(root/path[1:]).read_text(encoding='utf-8')
+        assert 'WORLD BRIEF' in page and 'by automated review' not in page
+        for url in re.findall(r'(?i)(?:href|src|content)=["\']((?:https?:)?//[^"\']+)',page):
+            assert urlsplit(url).netloc=='ptdtoday.com'
+        pages.add(path)
     assert pages=={'/'+p.relative_to(root).as_posix() for p in (root/'ai-news').rglob('*.html')},'Unlisted news page'
     for file in root.glob('sitemap*.xml'):
         urls=[node.text for node in ET.parse(file).iter() if node.tag.split('}')[-1]=='loc']
         assert not any(re.search(banned,u) for u in urls), 'Retired sitemap links'
         if file.name=='sitemap-ptd-news.xml':
-            assert {'https://ptdtoday.com'+p for p in pages}==set(urls)
+            assert {'https://ptdtoday.com'+p for p in scheduled_pages}==set(urls)
     video=json.loads((root/'data/ptd-videos.json').read_text(encoding='utf-8'))
     assert video.get('version')==1 and video.get('public_only') is True
     assert isinstance(video.get('items'),list) and video['items'], 'An empty video feed cannot go live'

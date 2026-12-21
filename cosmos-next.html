@@ -3900,6 +3900,9 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
 <script>/* Preserve explicit legacy deep links, not the default camera/Metro entry. */
 (()=>{const q=new URLSearchParams(location.search);if(["invite","notice","moment","inbox","public_moment","ask","from"].some(k=>q.has(k)))document.documentElement.dataset.ptdAccountShell="deep";})();</script>
 <script defer src="/assets/ptd-history.js?v=1"></script>
+<script defer src="/assets/ptd-catalog.js?v=5"></script>
+<script defer src="/assets/ptd-world.js?v=1"></script>
+<link rel="stylesheet" href="/assets/ptd-world.css?v=1">
 </head>
 <body>
 <div class="app" id="app">
@@ -5130,6 +5133,12 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     askStatus.setAttribute('role','status');askStatus.setAttribute('aria-live','polite');
     askStatus.style.cssText='margin:12px 0;padding:14px 16px;border-radius:14px;border:1px solid #c9dbe6;background:#f2f8fc;color:#173b52;line-height:1.5;white-space:pre-line;font-size:14px';
     $('unifiedAskSend').closest('.actions').before(askStatus);
+    // Offer a direct, read-only public edition independently of the private provider.
+    if(!camera){
+      const installNews=()=>{if(askStatus.isConnected)window.PTDWorld?.attach({input:$('unifiedQuestion'),button:$('unifiedAskSend'),status:askStatus});};
+      if(window.PTDWorld)installNews();
+      else window.addEventListener('DOMContentLoaded',installNews,{once:true});
+    }
     $('unifiedAskSend').onclick=async()=>{
       const question=$('unifiedQuestion').value.trim();
       if(question.length<4)return toastMsg('Ask a question of at least four characters.');

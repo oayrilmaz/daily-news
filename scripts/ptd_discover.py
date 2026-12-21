@@ -286,13 +286,29 @@ def third_accounts(leads, pages, checked, candidates):
     return result
 
 
+def spread_events(candidates, labels):
+    """Spend the first reads on different events. Keep all other pairs as backups."""
+    terms = [specific(tokens(label)) for label in labels]
+    primary, other, used = [], [], set()
+    # The pairs are already strongest-first. A group sharing two anchors
+    # competes for one early slot. Never use these clues as evidence.
+    for a, b in candidates:
+        anchors = terms[a] & terms[b]
+        if len(anchors) < 2 or len(anchors & used) >= 2:
+            other.append((a, b))
+            continue
+        primary.append((a, b))
+        used.update(anchors)
+    return primary + other
+
+
 def discover(request):
     now = dt.datetime.fromisoformat(request["now"].replace("Z", "+00:00"))
     if now.tzinfo is None:
         raise ValueError("Missing time zone")
     now = now.astimezone(dt.timezone.utc)
     sections, hosts = request["sections"], request["domains"]
-    if not (2 <= len(sections) <= 40 and 1 <= len(hosts) <= 100):
+    if not (2 <= len(sections) <= 52 and 1 <= len(hosts) <= 100):
         raise ValueError("Invalid section batch")
     deadline = time.monotonic() + HORIZON
     sites = [Publisher(url, hosts, deadline) for url in sections]
@@ -318,7 +334,11 @@ def discover(request):
                 same = leads[i][0] is leads[j][0]
                 return (same, sum(k in pages for k in pair))
             reserve = third_accounts(leads, pages, checked, candidates)
-            for a, b in reserve + sorted(candidates, key=priority):
+            usable = [(a,b) for a,b in candidates if leads[a][0] is not leads[b][0]
+                      and any(i not in checked for i in (a,b))
+                      and all(i in pages or (i not in checked and not leads[i][0].stopped
+                              and leads[i][0].requests < PER_HOST) for i in (a,b))]
+            for a, b in reserve + sorted(spread_events(usable,labels), key=priority):
                 if leads[a][0] is leads[b][0]:
                     continue
                 if any(i in checked and i not in pages for i in (a, b)):

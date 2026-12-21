@@ -301,7 +301,9 @@ const directDraft={...draft,sources:[{page_id:'P1',kind:'reporting'},{page_id:'P
 test('all three rotations stay on approved hosts, one section per publisher',()=>{
   for(let i=0;i<24;i+=8){
     const sites=sectionsFor(Date.UTC(2026,11,20,i));
-    assert(sites.length===40&&sites.length>=2);
+    assert.equal(sites.length,52);
+    for(const site of ['mexiconewsdaily.com','agenciabrasil.ebc.com.br','www.graphic.com.gh','www.rnz.co.nz'])
+      assert(sites.some(s=>new URL(s).hostname===site));
     assert.equal(sites.length,new Set(sites.map(s=>new URL(s).hostname)).size);
     for(const s of sites){
       const u=new URL(s);
@@ -856,3 +858,5 @@ test('two distinct verified developments appear in a single edition, in one writ
     assert(readFileSync(join(dir,item.share.slice(1)),'utf8').includes(item.title));
   }
 });
+
+import './ptd_world.test.mjs';
