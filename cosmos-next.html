@@ -3899,6 +3899,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
 <link rel="stylesheet" href="/assets/ptd-account.css?v=1">
 <script>/* Preserve explicit legacy deep links, not the default camera/Metro entry. */
 (()=>{const q=new URLSearchParams(location.search);if(["invite","notice","moment","inbox","public_moment","ask","from"].some(k=>q.has(k)))document.documentElement.dataset.ptdAccountShell="deep";})();</script>
+<script defer src="/assets/ptd-history.js?v=1"></script>
 </head>
 <body>
 <div class="app" id="app">
@@ -5070,7 +5071,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
   async function cosmosRevealSavedAskV92(cosmosId,question){
     let normalOpened=false;
     try{
-      normalOpened=await openCosmos(cosmosId);
+      normalOpened=await openCosmos(cosmosId,false);
       if(normalOpened && !sheet.hidden && Boolean(sheet.querySelector('.cosmos-studio')))return true;
     }catch(e){console.warn('COSMOS discovery open:',e);}
     // If the Metro opening endpoint fails, attempt the independently
@@ -5159,6 +5160,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
         });
         const cosmosId=String(result?.cosmos_id||'').trim();
         if(!cosmosId)throw new Error('COSMOS responded but did not confirm a saved moment. Check My timeline before trying again.');
+        void window.PTDHistory?.record('question',cosmosId,question);
         askStatus.textContent='Your discovery was saved privately. Opening the complete answer…';
         // Attempt to open before changing the sheet. The old flow closed the
         // sheet first and silently ignored openCosmos(false).
@@ -5470,6 +5472,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
       try{
         const result=await api('/api/unified/ask/'+encodeURIComponent(item.id)+'/followup',{method:'POST',body:JSON.stringify({question,parent_turn_id:$('unifiedParentTurn').value})});
         if(!result.cosmos_id)throw new Error('Saved branch moment ID is missing.');
+        void window.PTDHistory?.record('question',String(result.cosmos_id),question);
         weekMetroCacheKey='';weekMetroPopId=null;
         await cosmosRevealSavedAskV92(String(result.cosmos_id),question);
         try{renderJourney();}catch(e){console.warn('COSMOS Metro refresh:',e);}
@@ -8020,10 +8023,10 @@ async function uploadFile(file){
     }catch(e){toastMsg(e.message,4200);$("leaveFinal").disabled=false;$("leaveFinal").textContent="Leave ◯";}
   }
 
-  async function openCosmos(id){
+  async function openCosmos(id,recordHistory=true){
     try{
       const body = lastScanLoc ? JSON.stringify({lat:lastScanLoc.lat,lng:lastScanLoc.lng}) : JSON.stringify({});
-      const r=await api(`/api/cosmos/${encodeURIComponent(id)}/open`,{method:"POST",body});currentFound=null;foundOrb.hidden=true;foundLabel.hidden=true;await renderCosmos(r.item,r.thread||[],r.additions||[]);return true;
+      const r=await api(`/api/cosmos/${encodeURIComponent(id)}/open`,{method:"POST",body});currentFound=null;foundOrb.hidden=true;foundLabel.hidden=true;await renderCosmos(r.item,r.thread||[],r.additions||[]);if(recordHistory&&isUnifiedMoment(r.item))void window.PTDHistory?.record("discovery",String(id),String(r.item.content_text||"").slice(UNIFIED_MARKER.length).split("\n")[0]);return true;
     }catch(e){toastMsg(e.message);return false;}
   }
 

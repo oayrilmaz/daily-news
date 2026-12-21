@@ -83,7 +83,7 @@ export function checkedLink(v, now = Date.now()) {
 
 const chunks = (a, n) => Array.from({length:Math.ceil(a.length/n)}, (_,i) => a.slice(i*n,(i+1)*n));
 const warning = reason => console.warn('::warning::PTD YouTube verification ' + reason + '. Unverified videos skipped.');
-function client({key = process.env.YOUTUBE_API_KEY, request = globalThis.fetch} = {}) {
+function client({key = process.env.YOUTUBE_API_KEY, request = globalThis.fetch, strict = false} = {}) {
   key = key?.trim();
   if (!key) {
     warning('unavailable (missing YOUTUBE_API_KEY)');
@@ -101,6 +101,7 @@ function client({key = process.env.YOUTUBE_API_KEY, request = globalThis.fetch} 
       });
       if (!response.ok) {
         if ([401,403,429].includes(response.status)) blocked = true;
+        if(strict)throw Error('incomplete');
         warning('failed for ' + method + ' (HTTP ' + Number(response.status) + ')');
         return [];
       }
@@ -108,6 +109,7 @@ function client({key = process.env.YOUTUBE_API_KEY, request = globalThis.fetch} 
       if (!Array.isArray(data?.items) || data.error) throw Error('Invalid YouTube response');
       return data.items;
     } catch {
+      if(strict)throw Error('Incomplete YouTube response from '+method+'. Kept the previous publication.');
       warning('unavailable for ' + method);
       return [];
     }
@@ -134,7 +136,7 @@ async function details(api, candidates, hours = Infinity) {
 
 // Discovery uses the official uploads playlist for each pinned channel. Previously
 // listed IDs are also eligible for a fresh check, even on busy channels.
-export async function recentVideos(hours, priorIds = [], options) {
+export async function recentVideos(hours, priorIds = [], options, priorHours = hours) {
   if (!Number.isFinite(hours) || hours <= 0) throw Error('Invalid YouTube lookback');
   const api = client(options);
   if (!api) return [];
@@ -150,6 +152,7 @@ export async function recentVideos(hours, priorIds = [], options) {
       if (!ids.includes(c?.id) || !matches(c.id,c.snippet?.title) || !/^[\w-]{10,64}$/.test(uploads || '')) continue;
       playlists.set(c.id,uploads);
     }
+    if(options?.strict&&!playlists.size)throw Error('No approved channel playlists could be verified.');
     const missing = ids.filter(id => !playlists.has(id));
     if (missing.length) console.warn('YouTube channels unavailable or renamed, skipping: ' + missing.join(', '));
     for (const group of chunks([...playlists], 4)) {

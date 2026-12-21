@@ -1,10 +1,8 @@
-# Replaces the former Home AI + Video workflow. The unsupported scenario
-# generator is no longer called. Original history remains in Git.
-name: PTD Today - Trusted media
+name: PTD Today - Global YouTube videos
 on:
   workflow_dispatch:
   schedule:
-    - cron: '15 5 * * *'
+    - cron: '15 5,13,21 * * *'
 permissions:
   contents: write
   pages: write
@@ -12,10 +10,10 @@ concurrency:
   group: ptd-ai-news-and-share
   cancel-in-progress: false
 jobs:
-  media:
+  videos:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,51 +22,31 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: npm
-      - run: npm ci
-      - name: Test YouTube eligibility
-        run: node --test scripts/ptd_youtube.test.mjs
-      - name: Refresh trusted YouTube videos only
+      - run: node --test scripts/ptd_youtube.test.mjs scripts/ptd_global_videos.test.mjs
+      - name: Verify and classify global videos (no OpenAI)
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-          SITE_ORIGIN: https://ptdtoday.com
-          MEDIA_MAX_VIDEOS: '18'
-          MEDIA_MAX_PER_CHANNEL: '2'
-          MEDIA_LOOKBACK_HOURS: '168'
-          MEDIA_MIN_MATCH_SCORE: '1'
-          MEDIA_MAX_FILTER_AI: '40'
-        run: node scripts/generate_media.js
-      - name: Apply existing branded media identity
-        run: python3 scripts/ptd_apply_identity.py media
-      - name: Verify all selected videos
-        run: |
-          node --input-type=module - <<'NODE'
-          import fs from 'node:fs';
-          import {checkedLink, MIN_VIEWS} from './scripts/ptd_youtube.mjs';
-          const feed=JSON.parse(fs.readFileSync('data/media.json','utf8'));
-          if(feed.filter?.min_youtube_views!==MIN_VIEWS||!Array.isArray(feed.items)||!feed.items.every(x=>checkedLink(x)))throw Error('Unverified media selection');
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,`Trusted Media: ${feed.items.length} videos, ${new Set(feed.items.map(x=>x.channel_id)).size} publishers. Minimum ${MIN_VIEWS} views.\n`);
-          NODE
-      - name: Commit only media outputs
+        run: node scripts/ptd_global_videos.mjs
+      - name: Commit verified video outputs
         id: publish
         run: |
           set -euo pipefail
-          git add -- data/media.json media/
+          node scripts/ptd_audit.mjs videos
+          python3 -I -B scripts/test_ptd_release.py
+          git add -- data/ptd-videos.json media/
           if git diff --cached --quiet; then exit 0; fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'Refresh trusted PTD Today videos'
+          git commit -m 'Refresh verified global YouTube videos'
           for attempt in 1 2 3; do
-            if git push origin HEAD:main; then
-              echo 'changed=true' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+            if git push origin HEAD:main; then echo 'changed=true' >> "$GITHUB_OUTPUT"; exit 0; fi
             git fetch origin main
             git rebase origin/main
+            node scripts/ptd_audit.mjs videos
+            python3 -I -B scripts/test_ptd_release.py
           done
           exit 1
-      - name: Request GitHub Pages build
+      - name: Request Pages build
         if: steps.publish.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}

@@ -10,6 +10,7 @@ import datetime as dt
 import importlib.util
 from itertools import combinations
 import json
+import hashlib
 from pathlib import Path
 import re
 import sys
@@ -22,9 +23,9 @@ spec = importlib.util.spec_from_file_location("ptd_reader", Path(__file__).with_
 r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
 
-MAX_ARTICLES = 32
+MAX_ARTICLES = 64
 PER_HOST = 5
-HORIZON = 180
+HORIZON = 195
 EXCLUDE = re.compile(r"/(?:login|signin|shop|author|tag|topic|video|videos|podcast|live|liveblog|"
                      r"opinion|analysis|comment|sponsored|advertorial|search|gallery|photos|"
                      r"account|logout|settings|signup|privacy|subscribe|offers|donate|contact|register)(?:/|$)|"
@@ -206,6 +207,9 @@ def overlaps(labels, pages=None):
         # Do not spend the first wave on identical syndicated headlines.
         if ratio >= .86:
             score *= .35
+        # Reward distinctive corroborating names across desks and avoid
+        # re-reading a large cluster of nearly identical syndicated leads.
+        score += sum(1 / len(containing[t]) for t in specific(shared))
         matches.append((-score, a, b))
     return [(a, b) for _, a, b in sorted(matches)]
 
@@ -241,34 +245,87 @@ def event_pairs(rows):
     return [(a, b) for _, a, b in sorted(pairs)]
 
 
+def third_accounts(leads, pages, checked, candidates):
+    """Reserve at most two reads in a later wave for possible third accounts.
+
+    A lead must connect to two different already-read outlets whose article
+    bodies match. The third article still has to pass every ordinary check.
+    """
+    if len(pages) < 2:
+        return []
+    indexes = list(pages)
+    matches = event_pairs([pages[i] for i in indexes])
+    if not matches:
+        return []
+    links = defaultdict(dict)
+    for rank, (a, b) in enumerate(candidates):
+        if b in pages:
+            a, b = b, a
+        if a in pages and b not in checked:
+            outlet = leads[b][0]
+            if not outlet.stopped and outlet.requests < PER_HOST:
+                links[a][b] = rank
+    result, outlets, covered = [], set(), set()
+    for i, j in matches:
+        a, b = indexes[i], indexes[j]
+        if a in covered or b in covered:
+            continue
+        choices = links[a].keys() & links[b].keys()
+        for k in sorted(choices, key=lambda k: (links[a][k]+links[b][k], k)):
+            host = leads[k][0]
+            if host in outlets or host in (leads[a][0], leads[b][0]):
+                continue
+            if any(tokens(leads[k][2]) == tokens(leads[q][2]) for q in (a, b)):
+                continue
+            result.append((a, k))
+            outlets.add(host)
+            covered.update((a, b))
+            break
+        if len(result) == 2:
+            break
+    return result
+
+
 def discover(request):
     now = dt.datetime.fromisoformat(request["now"].replace("Z", "+00:00"))
     if now.tzinfo is None:
         raise ValueError("Missing time zone")
     now = now.astimezone(dt.timezone.utc)
     sections, hosts = request["sections"], request["domains"]
-    if not (2 <= len(sections) <= 28 and 1 <= len(hosts) <= 100):
+    if not (2 <= len(sections) <= 40 and 1 <= len(hosts) <= 100):
         raise ValueError("Invalid section batch")
     deadline = time.monotonic() + HORIZON
     sites = [Publisher(url, hosts, deadline) for url in sections]
     if len({p.host for p in sites}) != len(sites):
         raise ValueError("Repeated publisher host")
     prior = set(request.get("exclude", []))
+    used = set(request.get("exclude_keys", []))
     pages, checked = {}, set()
     with ThreadPoolExecutor(max_workers=5) as pool:
         list(pool.map(Publisher.load, sites))
-        leads = [(p, url, label) for p in sites for url, label in p.links.items() if url not in prior]
+        leads = [(p, url, label) for p in sites for url, label in p.links.items() if url not in prior
+                 and hashlib.sha256(url.encode()).hexdigest() not in used]
         labels = [label for _, _, label in leads]
         # Try an assortment of publishers. Later waves reuse good pages and
         # seek alternatives if an outlet was inaccessible on the first wave.
         while len(checked) < MAX_ARTICLES and time.monotonic() < deadline:
             wave = {}
-            for a, b in overlaps(labels, pages):
+            candidates = overlaps(labels, pages)
+            # First read distinct leads from distinct outlets. Only then
+            # use the remaining space for alternative accounts.
+            def priority(pair):
+                i, j = pair
+                same = leads[i][0] is leads[j][0]
+                return (same, sum(k in pages for k in pair))
+            reserve = third_accounts(leads, pages, checked, candidates)
+            for a, b in reserve + sorted(candidates, key=priority):
                 if leads[a][0] is leads[b][0]:
                     continue
                 if any(i in checked and i not in pages for i in (a, b)):
                     continue
                 need = [i for i in (a, b) if i not in checked and i not in wave.values()]
+                if not checked and any(i in wave.values() for i in (a, b)):
+                    continue
                 if not need or len(checked) + len(wave) + len(need) > MAX_ARTICLES:
                     continue
                 if any(leads[i][0].stopped or leads[i][0].requests >= PER_HOST or
