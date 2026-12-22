@@ -79,6 +79,63 @@ test('One page-view identity per public record, with no private paths',()=>{
   assert.equal(viewId('/media/abcdefghijk.html'),'video-abcdefghijk');
   for(const p of ['/account','/','/?story=x','/media/abcdef.html','/ai-news/'+example.id+'.html?private=1'])assert.equal(viewId(p),'');
 });
+test('Only personal, already available Moments load. Saved items preserve original URLs and articles without a caption.',async()=>{
+  let auth='session-1';
+  const window={},requests=[],date='2026-03-12T11:12:13.000Z';
+  const raw={id:'my-id',source:'mine',key:'my-id:created',event:'created',kind:'text',date};
+  const fetch=async(url,options)=>{
+    requests.push({url,options});
+    return Response.json({dimension:'mine',items:[{...raw,preview:'My note'}],has_more:true});
+  };
+  runInNewContext(read('assets/ptd-moments.js'),{window,fetch,AbortSignal,URL,URLSearchParams,
+    location:{origin:'https://ptdtoday.com'},localStorage:{getItem:()=>auth},
+    document:{readyState:'loading',addEventListener(){}},addEventListener(){}});
+  const m=window.PTDMoments;
+  assert.equal(requests.length,0);
+  for(const value of [{locked:true},{source:'received'},{kind:'sealed'},{date:'2198-01-01'},{id:'a/b'},{event:'upcoming'}])
+    assert.equal(m.entry({...raw,...value}),null);
+  assert.equal(m.entry({...raw,preview:'✧ Ask COSMOS: How are things?'}).kind,'answer');
+  for(const share of ['/','/?view=mine','/cosmos-next.html?moment=example','https://external.test','/media/abcdefghijk.html?token=1'])
+    assert.throws(()=>m.content({title:'Title',share}));
+  for(const share of [example.share,'/?story='+archived[0],'/media/abcdefghijk.html']){
+    const payload=m.content({...example,share});
+    assert.equal(payload.recipient_mode,'self');assert.equal(payload.unlock_mode,'now');
+    assert.equal(payload.content_url,'https://ptdtoday.com'+share);
+    assert.equal(payload.content_kind,'text');
+    assert.ok(payload.content_text.includes(example.title));
+    assert.ok(payload.content_text.includes(share.includes('/media/')?'https://www.youtube.com/watch?v=abcdefghijk':example.paragraphs[0].text));
+    assert.equal(m.entry({...raw,preview:payload.content_text.slice(0,125)}).path,share);
+  }
+  const long=m.content({...example,paragraphs:[{text:'🙂'.repeat(4000)}]});
+  assert.ok(long.content_text.length<=4000&&long.content_text.includes('original'));
+  const result=await m.list();
+  assert.equal(result.items.length,1);
+  await m.list({cursor:result.more});
+  assert.equal(new URL(requests[1].url).searchParams.get('key'),raw.key);
+  assert.equal(requests[0].options.headers.Authorization,'Bearer session-1');
+  assert.equal(requests[0].options.redirect,'error');
+  assert.equal(requests[0].options.cache,'no-store');
+  const late=m.list();auth='session-2';await assert.rejects(late,/changed/);
+  auth='';await assert.rejects(m.list(),/Sign in/);
+  assert.equal(requests.length,3);
+});
+
+test('Immediate COSMOS display uses the confirmed response, then one authenticated read for ID-only follow-ups',async()=>{
+  const html=read('cosmos-next.html');
+  const body=html.slice(html.indexOf('async function cosmosRevealSavedAskV92'),html.indexOf('async function showStoryComposer'));
+  const turn={moment_id:'id1',question:'Fixture?',answer:'test',created_at:'2026-01-01T01:23:45Z'};
+  const reads=[],displayed=[];
+  const world={token:'test',TOKEN_KEY:'test',localStorage:{getItem:()=> 'test'},me:{id:'owner'},UNIFIED_MARKER:'✧ Ask COSMOS: ',
+    api:async path=>{reads.push(path);return {cosmos_id:'id1',turns:[turn]};},
+    renderCosmos:async(...args)=>displayed.push(args.at(-1)),sheet:{hidden:false,querySelector:()=>true}};
+  const reveal=runInNewContext('('+body+')',world);
+  assert.ok(await reveal('id1',turn.question,{cosmos_id:'id1',turn}));assert.equal(reads.length,0);
+  assert.equal(displayed[0].turns[0],turn);
+  assert.ok(await reveal('id1',turn.question,{cosmos_id:'id1'}));
+  assert.deepEqual(reads,['/api/unified/ask/id1']);assert.equal(displayed.length,2);
+  assert.match(html,/Saved as a private Moment/);
+});
+
 const chrome=['/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/lib/chromium/chromium'].find(existsSync);
 function browserCheck(width,article){
   const $=selector=>document.querySelector(selector);
@@ -87,13 +144,32 @@ function browserCheck(width,article){
     for(let i=0;i<550;i++){if(fn())return;await new Promise(done=>setTimeout(done,30));}
     throw Error(reason);
   };
-  const activity=[],errors=[];
+  const activity=[],errors=[],saves=[];
   window.addEventListener('error',e=>errors.push(e.message));
   const original=window.fetch;
   let liked=false,comments=[],down=false,verify=false;
   window.fetch=async(url,options={})=>{
     const u=new URL(url,location.href);
     if(u.origin===location.origin)return original(url,options);
+    if(u.pathname.startsWith('/api/cosmos')||u.pathname.startsWith('/api/unified/')){
+      check(u.origin==='https://ptdtoday-cosmos-life.ptdtoday.workers.dev'&&options.headers.Authorization==='Bearer offline-test','first party session');
+      if(u.pathname==='/api/cosmos/journey'){
+        const date=new Date(Date.now()-2000).toISOString();
+        const row={id:'saved-ask',event:'created',date,source:'mine',kind:'text',preview:'✧ Ask COSMOS: An earlier discovery'};
+        return Response.json({dimension:'mine',items:[...saves.map((s,i)=>({...row,id:'save-'+i,preview:s.content_text.slice(0,125)})),row,
+          {...row,id:'other',source:'received',preview:'Someone else'},{...row,id:'locked',locked:true,preview:'Locked note'}]});
+      }
+      if(u.pathname==='/api/cosmos'){
+        const data=JSON.parse(options.body);saves.push(data);
+        return Response.json({ok:true,id:'save-'+(saves.length-1)});
+      }
+      if(u.pathname==='/api/unified/ask/saved-ask')
+        return Response.json({cosmos_id:'saved-ask',turns:[{moment_id:'saved-ask',question:'An earlier discovery',answer:'Private <b>answer</b>'}]});
+      if(u.pathname.startsWith('/api/cosmos/save-')){
+        const id=u.pathname.split('/')[3];
+        return Response.json({item:{id,can_delete:true,...saves[Number(id.slice(5))]}});
+      }
+    }
     if(u.pathname==='/v1/discussion-ready')return Response.json({service:'ptd-discussion-v1',ready:true,comments:true});
     if(u.pathname.startsWith('/view/')){
       check(!options.headers&&options.credentials==='omit'&&options.referrerPolicy==='no-referrer','view privacy');
@@ -131,6 +207,7 @@ function browserCheck(width,article){
     const buttons=document.querySelectorAll('.ptd-action-row button');
     buttons[2].click();
     check($('#ptdShareDialog input').value==='https://ptdtoday.com'+article.share,'public share link');
+    check($('#ptdShareDialog .ptd-add-moment')&&saves.length===0,'save in share menu, without passive saves');
     $('#ptdShareDialog').close();
     buttons[1].click();
     check(!$('.ptd-discussion a').hidden&&$('.ptd-discussion form').hidden,'guest sign-in');
@@ -153,6 +230,10 @@ function browserCheck(width,article){
     await until(()=>$('.ptd-comment'),'comment');
     check(!$('.ptd-comment b')&&$('.ptd-comment').innerText.includes('Awaiting review'),'pending comment escaped');
     await until(()=>activity.length===1,'first view');
+    const add=$('.ptd-story-links .ptd-add-moment');
+    add.click();add.click();
+    await until(()=>add.dataset.saved==='true','confirmed save');
+    check(saves.length===1&&saves[0].recipient_mode==='self'&&saves[0].content_text.includes(article.title),'one private save');
     $('.ptd-inline-close').click();
     check(!$('.ptd-inline-reader'),'close reader');
     target().click();await until(()=>activity.length===2,'repeat view');
@@ -171,6 +252,27 @@ function browserCheck(width,article){
     $('#countryVideoJump').click();
     check($('[data-lane="videos"]').getAttribute('aria-pressed')==='true','video lane');
     check($('.ptd-headline')?.textContent.includes('Local video fixture'),'country retained for video');
+    $('.ptd-headline').click();
+    await until(()=>$('.ptd-add-moment'),'video save control');
+    $('.ptd-add-moment').click();
+    await until(()=>$('.ptd-add-moment[data-saved="true"]'),'saved video');
+    check(saves.length===2&&saves[1].content_text.includes('youtube.com/watch?v=abcdefghijk'),'video reference');
+    $('[data-lane="mine"]').click();
+    await until(()=>document.querySelectorAll('.ptd-headline').length===3,'real Moments');
+    check(location.search==='?view=mine'&&!$('#rail').innerText.includes('Locked note'),'private route');
+    check(document.documentElement.scrollWidth<=innerWidth,'overflow on My Timeline');
+    const moment=title=>[...document.querySelectorAll('.ptd-headline')].find(a=>a.textContent.includes(title));
+    moment('Local video fixture').click();
+    await until(()=>$('.ptd-inline-reader')?.innerText.includes('Play on YouTube'),'play saved video');
+    moment(article.title).click();
+    await until(()=>$('.ptd-private-answer')?.innerText.includes(article.paragraphs[0].text),'unmodified saved story');
+    moment('An earlier discovery').click();
+    await until(()=>$('.ptd-private-answer')?.innerText.includes('Private <b>answer</b>'),'original answer');
+    check(!$('.ptd-private-answer b'),'answer escaped');
+    localStorage.removeItem('cosmos_life_token_v1');
+    window.dispatchEvent(new Event('ptd-account-changed'));
+    check(!$('.ptd-headline')&&!$('.ptd-private-answer')&&$('#historyTools').innerText.includes('Sign in'),'account change clears Moments');
+    $('[data-lane="news"]').click();check(!location.search.includes('mine'),'exit personal view');
     check(!errors.length,errors.join(' '));
     return 'passed at '+width;
   }
@@ -207,7 +309,7 @@ test('Offline browser checks for mobile and desktop story actions', {skip:!chrom
           channel_id:'UC52X5wxOL_s5yw0dQk7NtgA',min_views_met:1000,verified_at:now,published_at:now
         }]});
       }
-      if(path==='/assets/ptd-engagement-config.js')data=data.replace("location.origin!=='https://ptdtoday.com'","false");
+      if(['/assets/ptd-engagement-config.js','/assets/ptd-moments.js'].includes(path))data=data.replace("location.origin!=='https://ptdtoday.com'","false");
       if(path==='/assets/ptd-timeline.js')data=data.replace('const initial=refresh();','const initial=refresh();initial.then(()=>window.__testFeedsDone=true);');
       res.setHeader('Content-Type',(path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'application/json')+'; charset=utf-8');
       res.end(data);

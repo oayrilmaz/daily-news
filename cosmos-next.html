@@ -3899,12 +3899,12 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
 <link rel="stylesheet" href="/assets/ptd-account.css?v=1">
 <script>/* Preserve explicit legacy deep links, not the default camera/Metro entry. */
 (()=>{const q=new URLSearchParams(location.search);if(["invite","notice","moment","inbox","public_moment","ask","from"].some(k=>q.has(k)))document.documentElement.dataset.ptdAccountShell="deep";})();</script>
-<script defer src="/assets/ptd-history.js?v=1"></script>
+<script defer src="/assets/ptd-history.js?v=1"></script><script defer src="/assets/ptd-moments.js?v=1"></script>
 <script defer src="/assets/ptd-catalog.js?v=6"></script>
-<script defer src="/assets/ptd-world.js?v=4"></script>
+<script defer src="/assets/ptd-world.js?v=5"></script>
 <script defer src="/assets/ptd-story.js?v=1"></script>
 <script defer src="/assets/ptd-video-player.js?v=1"></script>
-<link rel="stylesheet" href="/assets/ptd-reader.css?v=1">
+<link rel="stylesheet" href="/assets/ptd-reader.css?v=3">
 <link rel="stylesheet" href="/assets/ptd-world.css?v=1">
 </head>
 <body>
@@ -3915,7 +3915,8 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
       <button type="button" class="ptd-btn primary" id="ptdOpenAsk">Ask COSMOS</button>
       <button type="button" class="ptd-btn" id="ptdOpenProfile">Account &amp; profile</button>
       <button type="button" class="ptd-btn" id="ptdOpenInbox">Notifications</button>
-      <button type="button" class="ptd-btn" id="ptdOpenArchive">My posts</button>
+      <a class="ptd-btn" href="/?view=mine">My Timeline</a>
+      <button type="button" class="ptd-btn" id="ptdOpenArchive">Manage my posts</button>
       <a class="ptd-btn" href="/">Return to news timeline</a>
     </main>
   </section>
@@ -4037,7 +4038,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
   const ptdDeepLink = document.documentElement.dataset.ptdAccountShell === 'deep';
   let ptdToolOpened = false;
   async function ptdReturnAfterAuth(){
-    if(ptdDeepLink || ptdTool==='account' || ptdTool==='ask')return false;
+    if(ptdDeepLink || ['account','ask','create','video'].includes(ptdTool))return false;
     // An installed app can recover a notification even without a query string.
     await recoverTappedNotification();
     if(pendingNoticeId){document.documentElement.dataset.ptdAccountShell='deep';return false;}
@@ -4045,7 +4046,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     if(!token)return true;
     const target=qs.get('return')||'';
     const articleReturn=/^\/(?:ai-news\/[a-f0-9]{24}|articles\/[\w-]+|ai\/[\w-]+|media\/[\w-]+|q\/(?:trends\/)?[\w-]+)\.html(?:#discussion)?$/;
-    location.replace((articleReturn.test(target)||/^\/\?story=[a-f0-9]{24}(?:#discussion)?$/.test(target))?target:'/');return true;
+    location.replace((target==='/?view=mine'||articleReturn.test(target)||/^\/\?story=[a-f0-9]{24}(?:#discussion)?$/.test(target))?target:'/');return true;
   }
   function ptdOpenRequestedTool(){
     if(ptdDeepLink || !token || !me || usernameRequired || !auth.hidden)return;
@@ -4054,6 +4055,10 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     if(ptdToolOpened)return;
     ptdToolOpened=true;
     if(ptdTool==='account')accountButton.click();
+    if(ptdTool==='create'||ptdTool==='video'){
+      beginCompose();
+      if(ptdTool==='video')void chooseContent('video');
+    }
     if(ptdTool==='ask'){
       if(qs.has('story'))void showStoryComposer();
       else showUnifiedAskComposer();
@@ -4268,6 +4273,10 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     sheet.hidden=false;sheetBackdrop.hidden=false;
     $("sheetBackCamera").textContent="‹ Timeline";
     $("sheetBackCamera").onclick=returnToCamera;
+    if(!ptdDeepLink&&['create','video'].includes(ptdTool)){
+      $('sheetBackCamera').textContent='‹ My Timeline';
+      $('sheetBackCamera').onclick=()=>location.assign('/?view=mine');
+    }
     if(currentUniverse==='business' && businessDraft){
       const back=$("sheetBackCamera");
       if(back){back.textContent='← Business Metro';back.onclick=()=>openBusinessHub('metro');}
@@ -5077,7 +5086,25 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
   // COSMOS ASK RESULT DELIVERY v9.2
   // The ONLY success condition is an answer visible in the authenticated UI.
   // A saved but temporarily unreadable answer gets a persistent recovery screen.
-  async function cosmosRevealSavedAskV92(cosmosId,question){
+  async function cosmosRevealSavedAskV92(cosmosId,question,reply=null){
+    // A successful create already includes the authenticated turn. Render it
+    // directly. Follow-ups may return just an ID, requiring one private read.
+    if(reply?.cosmos_id===cosmosId){
+      const session=token;
+      try{
+        const turn=reply.turn;
+        const discovery=turn?.moment_id===cosmosId&&(turn.answer||turn.short_answer)?
+          {...reply,turns:[turn]}:await api('/api/unified/ask/'+encodeURIComponent(cosmosId));
+        const saved=discovery.turns?.find(x=>x.moment_id===cosmosId);
+        if(session!==token||session!==localStorage.getItem(TOKEN_KEY))return false;
+        if(saved?.answer||saved?.short_answer){
+          await renderCosmos({id:cosmosId,root_id:discovery.root_cosmos_id||cosmosId,
+            creator_user_id:me?.id,content_kind:'text',content_text:UNIFIED_MARKER+question,
+            created_at:saved.created_at,can_delete:true,can_add:false},[],[],false,discovery);
+          if(!sheet.hidden&&sheet.querySelector('.cosmos-studio'))return true;
+        }
+      }catch{/* Fall back to the existing authenticated recovery flow below. */}
+    }
     let normalOpened=false;
     try{
       normalOpened=await openCosmos(cosmosId,false);
@@ -5094,7 +5121,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     const answer=String(latest?.answer||latest?.short_answer||'').trim();
     const visible=Boolean(answer);
     openSheet(`<div style="max-width:850px;margin:auto;line-height:1.65">
-      <div class="cosmos-ask-privacy">✳ YOUR DISCOVERY · ONLY ME · SAVED PRIVATELY</div>
+      <a class="ptd-saved-answer" href="/?view=mine">✓ Saved as a private Moment · My Timeline ↗</a>
       <h2>${escapeHtml(visible?'Your COSMOS discovery':'Your discovery was saved')}</h2>
       <h3 style="margin:12px 0;overflow-wrap:anywhere">${escapeHtml(String(latest?.question||question))}</h3>
       ${visible?`<div style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow-y:auto;padding:14px;border:1px solid #d9e3e8;border-radius:12px">${escapeHtml(answer)}</div>${sources}`:
@@ -5136,7 +5163,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     const camera=seed?.origin==='camera_look';
     const observation=camera?String(seed.observation||'').trim().slice(0,500):'';
     const initial=String(seed?.question||'').slice(0,650);
-    openSheet(`<h2>✧ Ask COSMOS</h2><p>${story?'Choose an angle or write your own question.':camera?'Continue exploring what the camera observed, using the full original COSMOS intelligence.':'Ask anything, explore connections and save your discovery to today’s Metro.'}</p>
+    openSheet(`<h2>✧ Ask COSMOS</h2><p>${story?'Choose an angle or write your own question.':camera?'Continue exploring what the camera observed, using the full original COSMOS intelligence.':'Ask a question and save the answer in My Timeline.'}</p>
       ${camera?`<div class="cosmos-camera-consent"><strong>From your camera — AI interpretation</strong>
         <label for="cosmosCameraObservation">Edit the camera interpretation if needed</label>
         <textarea id="cosmosCameraObservation" maxlength="500" rows="3">${escapeHtml(observation)}</textarea>
@@ -5150,7 +5177,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
       </div>`:''}
       <div class="cosmos-ask-form"><label for="unifiedQuestion">Your question</label>
       <textarea id="unifiedQuestion" maxlength="650" placeholder="What would happen if the Moon disappeared?">${escapeHtml(initial)}</textarea></div>
-      <div class="cosmos-ask-privacy">◯ Private by default. This discovery is only accessible to your account and is not published to Connections or Public. You can delete it from Metro.</div>
+      <div class="cosmos-ask-privacy">Only you can see this answer. It saves as a Moment in <a class="ptd-my-link" href="/?view=mine" target="_blank" rel="noopener noreferrer">My Timeline ↗</a>.</div>
       <div class="actions"><button type="button" id="unifiedAskBack">Back</button>
       <button type="button" class="primary" id="unifiedAskSend">Explore & save privately</button></div>`);
     if(story){
@@ -5182,6 +5209,41 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
       if(window.PTDWorld)installNews();
       else window.addEventListener('DOMContentLoaded',installNews,{once:true});
     }
+    const askInput=$('unifiedQuestion');
+    const previous=document.createElement('button');
+    previous.type='button';previous.className='ptd-previous';previous.hidden=true;
+    askStatus.before(previous);
+    let lookup=0,timer;
+    const checkSaved=()=>{
+      const generation=++lookup;
+      clearTimeout(timer);previous.hidden=true;previous.onclick=null;
+      const query=askInput.value.trim();
+      if(camera||query.length<4||!window.PTDMoments||window.PTDWorld?.globalRequest(query))return;
+      timer=setTimeout(async()=>{
+        if(!askInput.isConnected||askInput.readOnly)return;
+        const question=story?window.PTDStory.compose(story,query):query;
+        const turn=await window.PTDMoments.previous(question).catch(()=>null);
+        if(!turn||generation!==lookup||askInput.readOnly||!previous.isConnected)return;
+        previous.textContent='Open saved answer · '+cosmosLocalStamp(turn.created_at);
+        previous.hidden=false;
+        previous.onclick=()=>location.assign(window.PTDMoments.openLink(turn.moment_id));
+      },story?100:700);
+    };
+    askInput.addEventListener('input',checkSaved);
+    $('ptdAngles')?.addEventListener('click',checkSaved);
+    if(window.PTDMoments)checkSaved();else addEventListener('DOMContentLoaded',checkSaved,{once:true});
+    const readWhileWaiting=document.createElement('div');
+    readWhileWaiting.className='ptd-pending';readWhileWaiting.hidden=true;
+    const timeline=document.createElement('a');timeline.href='/?view=mine';
+    timeline.target='_blank';timeline.rel='noopener noreferrer';timeline.textContent='My Timeline ↗';
+    readWhileWaiting.append(timeline);
+    if(story?.excerpt){
+      const summary=document.createElement('details');
+      const intro=document.createElement('summary');intro.textContent='From the original report';
+      const excerpt=document.createElement('p');excerpt.textContent=story.excerpt;
+      summary.append(intro,excerpt);readWhileWaiting.prepend(summary);
+    }
+    askStatus.after(readWhileWaiting);
     $('unifiedAskSend').onclick=async()=>{
       const typed=$('unifiedQuestion').value.trim();
       if(typed.length<4)return toastMsg('Ask a question of at least four characters.');
@@ -5189,19 +5251,32 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
       const button=$('unifiedAskSend'),back=$('unifiedAskBack');
       if(button.disabled)return;
       const cameraObservation=camera?$('cosmosCameraObservation').value.trim().slice(0,500):'';
-      button.disabled=true;back.disabled=true;
-      button.textContent='COSMOS is exploring…';
+      const session=token;
+      const backLabel=back.textContent;
+      const away=()=>window.open(story?.path||'/','_blank','noopener,noreferrer');
+      const top=$('sheetBackCamera'),returnAction=top.onclick,returnLabel=top.textContent;
+      const lock=busy=>{
+        button.disabled=busy;askInput.readOnly=busy;
+        if(camera)$('cosmosCameraObservation').readOnly=busy;
+        for(const b of document.querySelectorAll('#ptdAngles button'))b.disabled=busy;
+        back.textContent=busy?'Keep reading ↗':backLabel;
+        top.textContent=busy?'Timeline ↗':returnLabel;
+        top.onclick=busy?()=>window.open('/','_blank','noopener,noreferrer'):returnAction;
+      };
+      const backAction=back.onclick;
+      back.onclick=away;lock(true);lookup++;previous.hidden=true;
+      readWhileWaiting.hidden=false;
+      button.textContent='Researching…';
       askStatus.hidden=false;askStatus.style.color='#173b52';
-      askStatus.textContent='Researching your question. COSMOS will open your answer here when it is ready. Your discovery stays private.';
+      askStatus.textContent='Research started. Keep this tab open. You can read in another tab while you wait.';
       const started=Date.now();
       const progress=setInterval(()=>{
         if(!askStatus.isConnected)return;
         const secs=Math.floor((Date.now()-started)/1000);
-        askStatus.textContent=secs>=80?'Still exploring. COSMOS may be waiting for external intelligence. Please keep this window open.':
-          secs>=40?'Checking evidence and connections. This is taking longer than usual…':
-          secs>=15?'Connecting the findings and preparing your private discovery…':
-          'Researching your question. COSMOS will open your answer here when it is ready. Your discovery stays private.';
-      },2000);
+        askStatus.textContent='Still researching · '+secs+'s. '+(secs>=40?
+          'This is taking longer than usual. Keep this tab open or check My Timeline for the saved answer.':
+          'Your answer will open here and save privately to My Timeline.');
+      },5000);
       // Bounded wait for errors: an aborted request may still have saved on the
       // server, so we never automatically retry a POST (duplicate risk).
       const controller=new AbortController();
@@ -5211,15 +5286,16 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
         const result=await api('/api/unified/ask',{
           method:'POST',body:JSON.stringify(payload),signal:controller.signal
         });
+        if(token!==session||localStorage.getItem(TOKEN_KEY)!==session||!askStatus.isConnected)return;
         const cosmosId=String(result?.cosmos_id||'').trim();
         if(!cosmosId)throw new Error('COSMOS responded but did not confirm a saved moment. Check My timeline before trying again.');
         void window.PTDHistory?.record('question',cosmosId,question);
-        askStatus.textContent='Your discovery was saved privately. Opening the complete answer…';
+        askStatus.textContent='Your Moment was saved. Opening the answer…';
         // Attempt to open before changing the sheet. The old flow closed the
         // sheet first and silently ignored openCosmos(false).
         weekMetroCacheKey='';weekMetroPopId=null;
-        const opened=await cosmosRevealSavedAskV92(cosmosId,question);
-        if(opened)toastMsg('Discovery saved privately to your Metro.',3900);
+        const opened=await cosmosRevealSavedAskV92(cosmosId,question,result);
+        if(opened)toastMsg('Saved privately to My Timeline.',3900);
         try{renderJourney();}catch(e){console.warn('COSMOS Metro refresh:',e);}
         Promise.resolve().then(()=>refreshConnections()).catch(()=>{});
       }catch(e){
@@ -5230,9 +5306,9 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
             'The private request timed out. Your question is still here. Check My timeline before retrying in case it was saved.':
             'The exploration did not finish: '+String(e?.message||'Unknown error')+'\nYour question is preserved. If this happened after a long wait, check My timeline before trying again.';
         }
-        toastMsg(timeout?'The exploration timed out. Check your Metro before retrying.':(e?.message||'Unable to explore.'),6000);
+        toastMsg(timeout?'The request timed out. Check My Timeline before retrying.':(e?.message||'Unable to explore.'),6000);
         if(button.isConnected){button.disabled=false;button.textContent='Try exploring again';}
-        if(back.isConnected)back.disabled=false;
+        if(back.isConnected){lock(false);back.onclick=backAction;}
       }finally{clearInterval(progress);clearTimeout(expiry);}
     };
   }
@@ -5415,6 +5491,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
         <h1 id="cosmosPathHeading">${escapeHtml(current?.question||'Explore a discovery')}</h1>
         <div class="cosmos-studio-lead" id="cosmosPathLead">${escapeHtml(cosmosStudioExcerpt(current))}</div>
         <p class="cosmos-studio-confidence" id="cosmosPathConfidence">${escapeHtml(String(current?.intelligence?.epistemic_state||'Explore the context'))}${current?.intelligence?.confidence?' · Confidence: '+escapeHtml(String(current.intelligence.confidence)):''}</p>
+        <a class="ptd-saved-answer" href="/?view=mine">✓ Saved as a private Moment · My Timeline ↗</a>
         <div class="cosmos-studio-hero-actions">
           <button type="button" class="cosmos-studio-primary" id="cosmosExploreBranch">✧ Explore another path <span aria-hidden="true">↗</span></button>
           <button type="button" class="cosmos-studio-secondary" id="cosmosReadFull">Read full answer ↓</button>
@@ -5527,10 +5604,10 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
         if(!result.cosmos_id)throw new Error('Saved branch moment ID is missing.');
         void window.PTDHistory?.record('question',String(result.cosmos_id),question);
         weekMetroCacheKey='';weekMetroPopId=null;
-        await cosmosRevealSavedAskV92(String(result.cosmos_id),question);
+        await cosmosRevealSavedAskV92(String(result.cosmos_id),question,result);
         try{renderJourney();}catch(e){console.warn('COSMOS Metro refresh:',e);}
         Promise.resolve().then(()=>refreshConnections()).catch(()=>{});
-        toastMsg('Connected discovery saved as a new private Metro moment.');
+        toastMsg('Follow-up saved privately to My Timeline.');
       }catch(e){toastMsg(e.message||'Follow-up unavailable.',6000);send.disabled=false;send.textContent='Explore & save moment';}
     };
   }
@@ -8063,6 +8140,9 @@ async function uploadFile(file){
     try{
       const forOwnCircle=compose.recipient_mode==='self' && compose.circle_audience==='connections';
       const out=await api("/api/cosmos",{method:"POST",body:JSON.stringify(compose)});
+      if(out?.id&&!ptdDeepLink&&['create','video'].includes(ptdTool)&&compose.unlock_mode==='now'&&compose.recipient_mode==='self'&&!forOwnCircle){
+        location.assign('/?view=mine');return;
+      }
       const backTarget=pendingCircleReturn;pendingCircleReturn=null;
       weekMetroCacheKey="";weekMetroPopId=null;closeSheet();renderJourney();refreshConnections();
       if(forOwnCircle){
@@ -8495,13 +8575,13 @@ async function uploadFile(file){
       ${audience.type==='connections'&&audience.members_visible===true?'<p class="cosmos-sharing-note">These are currently eligible Connections, not proof that anyone opened the post. Adding or removing Connections may change who can see it.</p>':''}
     </section>`;
   }
-  async function renderCosmos(item,thread,additions=[],fromMetro=false){
+  async function renderCosmos(item,thread,additions=[],fromMetro=false,initialDiscovery=null){
     let content=await contentHtml(item);
     let unifiedLoaded=false;
     let unifiedDiscovery=null;
     if(isUnifiedMoment(item)){
       try{
-        const discovery=await api('/api/unified/ask/'+encodeURIComponent(item.id));
+        const discovery=initialDiscovery||await api('/api/unified/ask/'+encodeURIComponent(item.id));
         content=unifiedTurnsHtml(discovery);
         unifiedDiscovery=discovery;
         unifiedLoaded=true;
@@ -8535,7 +8615,7 @@ async function uploadFile(file){
           <div class="cosmos-story-head-actions"><button type="button" id="cosmosStoryShare" aria-label="Share a private link to this moment">↗ Share</button>
           <button type="button" id="cosmosStoryMore" aria-label="More moment options" aria-expanded="false" aria-controls="cosmosStoryMenu">•••</button></div></div>
         ${content}
-        <div class="cosmos-story-bottom"><span>Everything you explore is connected to your Metro.</span>
+        <div class="cosmos-story-bottom"><span>Your answers and follow-ups appear in My Timeline.</span>
           ${item.can_add!==false?'<button type="button" id="addToMoment">＋ Add a moment</button>':''}</div>
         <div id="cosmosStoryMenu" class="cosmos-story-menu" hidden>
           <button type="button" id="shareEntireMoment">↗ Share private moment link</button>

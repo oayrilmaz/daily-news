@@ -14,7 +14,7 @@
    try{
      const r=await fetch(API+'/api/me',{headers:{Authorization:'Bearer '+token},credentials:'omit',cache:'no-store',redirect:'error'});
      if(seq!==generation||localStorage.getItem(TOKEN_KEY)!==token)return;
-     if(r.status===401||r.status===403){localStorage.removeItem(TOKEN_KEY);localStorage.removeItem(RENEW_KEY);set('Sign in','signin');return;}
+     if(r.status===401||r.status===403){localStorage.removeItem(TOKEN_KEY);localStorage.removeItem(RENEW_KEY);dispatchEvent(new Event("ptd-account-changed"));set('Sign in','signin');return;}
      if(!r.ok)return;
      const user=await r.json();
      if(seq!==generation||localStorage.getItem(TOKEN_KEY)!==token)return;
