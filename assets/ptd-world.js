@@ -1,15 +1,20 @@
 /* Public PTD Today headlines. No prompt, profile or token is sent with a feed request. */
 (() => {
   'use strict';
-  const issue = 'ptd_world_20261221';
-  const checksum = '784e06186c213fe93fac03dc1fbe8e25c2f0f3b91d62798f5799173f3d8e73ea';
+  // Each dated file is immutable. Keep each publication under its original date.
+  const editions = Object.freeze([
+    {issue:'ptd_world_20261222', asOf:'2026-12-22T14:25:28.460Z', file:'ptd-world-20261222.json',
+      checksum:'6c8da3f9bf07445dbcb422d2df0c3daaf6725f2ab14daf4700bd50e9eb60f48d'},
+    {issue:'ptd_world_20261221', asOf:'2026-12-21T19:43:00.000Z', file:'ptd-world-briefs.json',
+      checksum:'784e06186c213fe93fac03dc1fbe8e25c2f0f3b91d62798f5799173f3d8e73ea'}
+  ].map(Object.freeze));
   const {byCode, subjects} = globalThis.PTDCatalog;
   const day = value => {
     const d = new Date(value);
     return [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
   };
   function isBrief(v) {
-    return v?.type === 'world_brief' && v.edition === issue && v.as_of === '2026-12-21T19:43:00.000Z';
+    return v?.type === 'world_brief' && editions.some(e=>v.edition===e.issue && v.as_of===e.asOf);
   }
   const time = v => Date.parse(isBrief(v) ? v.as_of : v.published_at);
   function accepts(v, brief, now) {
@@ -23,8 +28,8 @@
       Array.isArray(v.paragraphs) && v.paragraphs.length && v.paragraphs.every(p=>typeof p.text==='string') &&
       time(v) <= now + 300000;
   }
-  async function read(brief, now) {
-    const url = brief ? '/data/ptd-world-briefs.json' : '/data/ptd-ai-news.json';
+  async function readFile(brief, now) {
+    const url = brief ? '/data/'+brief.file : '/data/ptd-ai-news.json';
     const r = await fetch(url, {cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',
       redirect:'error', signal:AbortSignal.timeout(8500)});
     if (!r.ok) throw Error('News feed unavailable');
@@ -32,14 +37,25 @@
     if (brief) {
       const text = (await r.text()).replace(/\r\n/g,'\n');
       const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
-      if (Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('')!==checksum)
+      if (Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('')!==brief.checksum)
         throw Error('Unexpected briefing version');
       feed=JSON.parse(text);
     } else feed = await r.json();
-    if (feed?.public_only !== true || feed.version !== 1 || feed.edition !== (brief ? issue : 'ptd_original_v1') ||
-        !Array.isArray(feed.items) || !feed.items.length || !feed.items.every(v=>accepts(v,brief,now)))
+    if (feed?.public_only !== true || feed.version !== 1 || feed.edition !== (brief ? brief.issue : 'ptd_original_v1') ||
+        (brief && feed.as_of!==brief.asOf) ||
+        !Array.isArray(feed.items) || !feed.items.length || !feed.items.every(v=>v?.edition===feed.edition&&accepts(v,brief,now)))
       throw Error('Unexpected public feed');
     return feed.items;
+  }
+  async function read(brief, now=Date.now()) {
+    if(!brief)return readFile(null,now);
+    const available=editions.filter(e=>Date.parse(e.asOf)<=now+300000);
+    if(!available.length)return [];
+    const files=await Promise.allSettled(available.map(e=>readFile(e,now)));
+    // One unavailable or modified edition must never hide the other dates.
+    const items=files.flatMap(r=>r.status==='fulfilled'?r.value:[]);
+    if(!items.length)throw Error('Unexpected briefing version or unavailable editions');
+    return items;
   }
   // Suppress near-identical retellings without combining different stories about the same country.
   const words = s => new Set(s.toLowerCase().normalize('NFKC').match(/[\p{L}\d]{3,}/gu) || []);
@@ -212,5 +228,5 @@
     sync();
     return {show,reset};
   }
-  globalThis.PTDWorld=Object.freeze({read,merge,top,isBrief,time,day,diverse,globalRequest,attach});
+  globalThis.PTDWorld=Object.freeze({editions,read,merge,top,isBrief,time,day,diverse,globalRequest,attach});
 })();
