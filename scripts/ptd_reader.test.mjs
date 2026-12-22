@@ -162,6 +162,15 @@ function browserCheck(width,article){
     $('#openFilters').click();$('#resetFilters').click();
     $('#olderDay').click();check(!$('#returnToday').hidden,'previous day');
     $('#returnToday').click();check($('#returnToday').hidden,'today');
+    $('#readerSearch').click();$('#search').value='Local video fixture';$('#filterForm').requestSubmit();
+    $('#country').click();
+    const turkey=$('#choices button[data-value="TR"]');
+    check(turkey?.textContent.includes('1 video'),'separate video count');
+    turkey.click();
+    check(!$('#countryVideoJump').hidden,'video choice when no matching articles');
+    $('#countryVideoJump').click();
+    check($('[data-lane="videos"]').getAttribute('aria-pressed')==='true','video lane');
+    check($('.ptd-headline')?.textContent.includes('Local video fixture'),'country retained for video');
     check(!errors.length,errors.join(' '));
     return 'passed at '+width;
   }
@@ -190,6 +199,14 @@ test('Offline browser checks for mobile and desktop story actions', {skip:!chrom
         res.writeHead(404);return res.end();
       }
       let data=read(path);
+      if(path==='/data/ptd-videos.json'){
+        const now=new Date().toISOString();
+        data=JSON.stringify({version:1,public_only:true,items:[{
+          id:'abcdefghijk',share:'/media/abcdefghijk.html',url:'https://www.youtube.com/watch?v=abcdefghijk',
+          title:'Local video fixture',category:'Technology',countries:['TR'],channel:'Associated Press',
+          channel_id:'UC52X5wxOL_s5yw0dQk7NtgA',min_views_met:1000,verified_at:now,published_at:now
+        }]});
+      }
       if(path==='/assets/ptd-engagement-config.js')data=data.replace("location.origin!=='https://ptdtoday.com'","false");
       if(path==='/assets/ptd-timeline.js')data=data.replace('const initial=refresh();','const initial=refresh();initial.then(()=>window.__testFeedsDone=true);');
       res.setHeader('Content-Type',(path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'application/json')+'; charset=utf-8');
