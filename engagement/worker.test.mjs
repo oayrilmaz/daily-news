@@ -21,3 +21,45 @@ test('history readiness requires activation, correct origin and schema, without 
  sql.exec('DROP TABLE history_entries');
  assert.equal((await call(env)).status,503);
 });
+
+import {bundle} from './dashboard.mjs';
+test('dashboard release supports videos and validated archive IDs, with public readiness and gated comments',async t=>{
+ const deployed=readFileSync(new URL('./dashboard.txt',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ assert.equal(deployed,bundle());
+ const {default:service}=await import('data:text/javascript;base64,'+Buffer.from(deployed).toString('base64'));
+ const {db,sql}=database();t.after(()=>sql.close());
+ const env={DB:db}, base='https://service.example/v1/';
+ const ready=()=>service.fetch(new Request(base+'discussion-ready',{headers:{Origin:origin}}),env);
+ assert.deepEqual(await (await ready()).json(),{service:'ptd-discussion-v1',ready:true,comments:false});
+ const archive=readFileSync(new URL('../data/ptd-editions-v1.json',import.meta.url),'utf8');
+ const old='/?story='+JSON.parse(archive).items[0][0],video='/media/ab_C-012345.html';
+ const calls=[];
+ t.mock.method(globalThis,'fetch',async(url,opts)=>{
+   calls.push(url);
+   if(url.endsWith('/api/me'))return Response.json({id:'reader-id',username:'reader'});
+   assert.equal(opts.headers?.Authorization,undefined);
+   if(url===origin+video)return new Response('<meta name="ptd-article-id" content="'+video+'"></head>',{headers:{'content-type':'text/html'}});
+   if(url===origin+'/data/ptd-editions-v1.json')return new Response(archive);
+   throw Error('Unexpected source');
+ });
+ async function send(path,data){
+   return service.fetch(new Request(api+encodeURIComponent(path),{method:data?'POST':'GET',
+     headers:{Origin:origin,...(data?{Authorization:'Bearer unit-test-only','Content-Type':'application/json'}:{})},
+     body:data?JSON.stringify(data):undefined}),env);
+ }
+ assert.equal((await send(old,{action:'comment',body:'Waiting for review'})).status,503);
+ assert.equal((await send('/?story=malformed',{action:'like',liked:true})).status,400);
+ assert.equal((await send('/?story='+'0'.repeat(24),{action:'like',liked:true})).status,404);
+ env.MODERATOR_USER_IDS='approved-moderator';
+ assert.equal((await (await ready()).json()).comments,true);
+ for(const path of [old,video]){
+   assert.equal((await (await send(path,{action:'like',liked:true})).json()).liked,true);
+   assert.equal((await (await send(path,{action:'comment',body:'Waiting for review'})).json()).comments[0].status,'pending');
+   const publicData=await (await send(path)).json();
+   assert.equal(publicData.likes,1);assert.equal(publicData.comment_count,0);
+   assert.deepEqual(publicData.comments,[]);
+ }
+ assert.equal(calls.filter(u=>u.endsWith('ptd-editions-v1.json')).length,1);
+ sql.exec('DROP TABLE article_reports');
+ assert.equal((await ready()).status,503);
+});
