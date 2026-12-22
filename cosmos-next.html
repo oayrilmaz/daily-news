@@ -3900,8 +3900,11 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
 <script>/* Preserve explicit legacy deep links, not the default camera/Metro entry. */
 (()=>{const q=new URLSearchParams(location.search);if(["invite","notice","moment","inbox","public_moment","ask","from"].some(k=>q.has(k)))document.documentElement.dataset.ptdAccountShell="deep";})();</script>
 <script defer src="/assets/ptd-history.js?v=1"></script>
-<script defer src="/assets/ptd-catalog.js?v=5"></script>
-<script defer src="/assets/ptd-world.js?v=3"></script>
+<script defer src="/assets/ptd-catalog.js?v=6"></script>
+<script defer src="/assets/ptd-world.js?v=4"></script>
+<script defer src="/assets/ptd-story.js?v=1"></script>
+<script defer src="/assets/ptd-video-player.js?v=1"></script>
+<link rel="stylesheet" href="/assets/ptd-reader.css?v=1">
 <link rel="stylesheet" href="/assets/ptd-world.css?v=1">
 </head>
 <body>
@@ -4042,7 +4045,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     if(!token)return true;
     const target=qs.get('return')||'';
     const articleReturn=/^\/(?:ai-news\/[a-f0-9]{24}|articles\/[\w-]+|ai\/[\w-]+|media\/[\w-]+|q\/(?:trends\/)?[\w-]+)\.html(?:#discussion)?$/;
-    location.replace(articleReturn.test(target)?target:'/');return true;
+    location.replace((articleReturn.test(target)||/^\/\?story=[a-f0-9]{24}(?:#discussion)?$/.test(target))?target:'/');return true;
   }
   function ptdOpenRequestedTool(){
     if(ptdDeepLink || !token || !me || usernameRequired || !auth.hidden)return;
@@ -4051,7 +4054,10 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     if(ptdToolOpened)return;
     ptdToolOpened=true;
     if(ptdTool==='account')accountButton.click();
-    if(ptdTool==='ask')showUnifiedAskComposer();
+    if(ptdTool==='ask'){
+      if(qs.has('story'))void showStoryComposer();
+      else showUnifiedAskComposer();
+    }
   }
   localStorage.removeItem("cosmos_life_api");
   const TOKEN_KEY = "cosmos_life_token_v1";
@@ -5110,22 +5116,59 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     return visible;
   }
 
+  async function showStoryComposer(){
+    openSheet('<h2>✧ Ask COSMOS</h2><p id="ptdStoryStatus" role="status">Opening your story…</p>');
+    const status=$('ptdStoryStatus');
+    try{
+      if(!window.PTDStory && document.readyState==='loading')await new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));
+      const story=await window.PTDStory.resolve(qs.get('story'));
+      if(status.isConnected&&!sheet.hidden)showUnifiedAskComposer({story,question:window.PTDStory.presets[0][1]});
+    }catch{
+      if(!status.isConnected||sheet.hidden)return;
+      status.textContent='This story could not be loaded. Check your connection or return to the timeline.';
+      const retry=document.createElement('button');
+      retry.type='button';retry.textContent='Try again';retry.onclick=showStoryComposer;
+      status.after(retry);
+    }
+  }
   function showUnifiedAskComposer(seed=null){
+    const story=seed?.story;
     const camera=seed?.origin==='camera_look';
     const observation=camera?String(seed.observation||'').trim().slice(0,500):'';
     const initial=String(seed?.question||'').slice(0,650);
-    openSheet(`<h2>✧ Ask COSMOS</h2><p>${camera?'Continue exploring what the camera observed, using the full original COSMOS intelligence.':'Ask anything, explore connections and save your discovery to today’s Metro.'}</p>
+    openSheet(`<h2>✧ Ask COSMOS</h2><p>${story?'Choose an angle or write your own question.':camera?'Continue exploring what the camera observed, using the full original COSMOS intelligence.':'Ask anything, explore connections and save your discovery to today’s Metro.'}</p>
       ${camera?`<div class="cosmos-camera-consent"><strong>From your camera — AI interpretation</strong>
         <label for="cosmosCameraObservation">Edit the camera interpretation if needed</label>
         <textarea id="cosmosCameraObservation" maxlength="500" rows="3">${escapeHtml(observation)}</textarea>
         <small>The interpretation may be inaccurate. When you confirm, only this edited text and your question—not the photo—go to original COSMOS. The photo is not saved by this flow.</small>
+      </div>`:''}
+      ${story?`<div class="ptd-ask-story">
+        <small>${escapeHtml(story.description)}</small>
+        <strong>${escapeHtml(story.title)}</strong>
+        <details><summary>Preview what will be sent</summary><p id="ptdAskPreview"></p></details>
+        <div id="ptdAngles" aria-label="Question suggestions" role="group"></div>
       </div>`:''}
       <div class="cosmos-ask-form"><label for="unifiedQuestion">Your question</label>
       <textarea id="unifiedQuestion" maxlength="650" placeholder="What would happen if the Moon disappeared?">${escapeHtml(initial)}</textarea></div>
       <div class="cosmos-ask-privacy">◯ Private by default. This discovery is only accessible to your account and is not published to Connections or Public. You can delete it from Metro.</div>
       <div class="actions"><button type="button" id="unifiedAskBack">Back</button>
       <button type="button" class="primary" id="unifiedAskSend">Explore & save privately</button></div>`);
-    $('unifiedAskBack').onclick=()=>ptdTool==='ask'&&!ptdDeepLink?location.assign('/'):camera&&lastLookResult?showLookResult(lastLookResult):showContentStep();
+    if(story){
+      const input=$('unifiedQuestion'),preview=$('ptdAskPreview');
+      input.maxLength=300;input.placeholder='What would you like to investigate?';
+      function updatePreview(){
+        preview.textContent=input.value.trim().length>=4?window.PTDStory.compose(story,input.value):'Enter at least four characters.';
+        for(const [i,b] of [...$('ptdAngles').children].entries())b.setAttribute('aria-pressed',String(input.value===window.PTDStory.presets[i][1]));
+      }
+      for(const [label,question] of window.PTDStory.presets){
+        const b=document.createElement('button');b.type='button';b.textContent=label;
+        b.onclick=()=>{input.value=question;updatePreview();input.focus();};
+        $('ptdAngles').append(b);
+      }
+      input.addEventListener('input',updatePreview);updatePreview();
+      $('unifiedAskBack').textContent='Back to story';
+    }
+    $('unifiedAskBack').onclick=()=>story?location.assign(story.path):ptdTool==='ask'&&!ptdDeepLink?location.assign('/'):camera&&lastLookResult?showLookResult(lastLookResult):showContentStep();
     // COSMOS ASK RESULT DELIVERY v9.2: keep the composer until the result is
     // visible; never mistake a saved moment for a successfully opened one.
     const askStatus=document.createElement('div');
@@ -5134,14 +5177,15 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     askStatus.style.cssText='margin:12px 0;padding:14px 16px;border-radius:14px;border:1px solid #c9dbe6;background:#f2f8fc;color:#173b52;line-height:1.5;white-space:pre-line;font-size:14px';
     $('unifiedAskSend').closest('.actions').before(askStatus);
     // Offer a direct, read-only public edition independently of the private provider.
-    if(!camera){
+    if(!camera&&!story){
       const installNews=()=>{if(askStatus.isConnected)window.PTDWorld?.attach({input:$('unifiedQuestion'),button:$('unifiedAskSend'),status:askStatus});};
       if(window.PTDWorld)installNews();
       else window.addEventListener('DOMContentLoaded',installNews,{once:true});
     }
     $('unifiedAskSend').onclick=async()=>{
-      const question=$('unifiedQuestion').value.trim();
-      if(question.length<4)return toastMsg('Ask a question of at least four characters.');
+      const typed=$('unifiedQuestion').value.trim();
+      if(typed.length<4)return toastMsg('Ask a question of at least four characters.');
+      const question=story?window.PTDStory.compose(story,typed):typed;
       const button=$('unifiedAskSend'),back=$('unifiedAskBack');
       if(button.disabled)return;
       const cameraObservation=camera?$('cosmosCameraObservation').value.trim().slice(0,500):'';

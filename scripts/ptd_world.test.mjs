@@ -6,6 +6,7 @@ import {readBriefing} from './ptd_briefing.mjs';
 import {page} from './ptd_verified_news.mjs';
 import '../assets/ptd-catalog.js';
 import '../assets/ptd-world.js';
+import './ptd_reader.test.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const allRows=readBriefing(root);
 const rows=allRows.filter(x=>x.edition==='ptd_world_20261221');
@@ -93,7 +94,7 @@ test('new and previous editions retain their publication times and survive an un
   invalid='';
   assert.deepEqual(await W.read(true,at),todayRows);
   for(const file of ['index.html','cosmos-next.html'])
-    assert.match(readFileSync(root+file,'utf8'),/ptd-world\.js\?v=3/);
+    assert.match(readFileSync(root+file,'utf8'),/ptd-world\.js\?v=4/);
 });
 
 test('Digest prompts stay local, named places, other dates and private questions stay with Ask',()=>{
