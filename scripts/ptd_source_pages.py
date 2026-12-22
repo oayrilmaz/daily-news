@@ -416,7 +416,9 @@ def read_group(group):
 
 def review_pages(data):
     jobs, hosts = data["jobs"], data["domains"]
-    if not 0 < len(jobs) <= 32 or not 0 < len(hosts) <= 100:
+    # An empty intersection with the allowlist must reject every job via
+    # checked_url before constructing a network worker.
+    if not 0 < len(jobs) <= 32 or not isinstance(hosts, list) or len(hosts) > 100:
         raise ValueError("Invalid batch size")
     grouped, result = {}, []
     for job in jobs:

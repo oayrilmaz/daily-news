@@ -302,6 +302,29 @@ def spread_events(candidates, labels):
     return primary + other
 
 
+def balance_national(pairs, leads, national, reads):
+    """Move up to two promising local matches forward after the top world leads.
+
+    Prefer countries with fewer reads so far. Never create a match from a
+    country name, share an outlet, or use section labels as article evidence.
+    """
+    if not national or len(pairs) <= 2:
+        return pairs
+    best = {}
+    for rank, (a, b) in enumerate(pairs):
+        left, right = leads[a], leads[b]
+        code = national.get(left[0].section)
+        if not code or code != national.get(right[0].section) or code in best:
+            continue
+        shared = specific(tokens(left[2]) & tokens(right[2]))
+        if len(shared) >= 2 and tokens(left[2]) != tokens(right[2]):
+            best[code] = rank
+    choose = sorted(best, key=lambda code: (reads[code], best[code]))[:2]
+    priority = [best[code] for code in choose if best[code] >= 2]
+    return pairs[:2] + [pairs[i] for i in priority] + [
+        pair for i, pair in enumerate(pairs[2:], 2) if i not in priority]
+
+
 def discover(request):
     now = dt.datetime.fromisoformat(request["now"].replace("Z", "+00:00"))
     if now.tzinfo is None:
@@ -317,6 +340,12 @@ def discover(request):
     prior = set(request.get("exclude", []))
     used = set(request.get("exclude_keys", []))
     pages, checked = {}, set()
+    national = request.get("national", {})
+    if (not isinstance(national, dict) or
+            any(url not in sections or not isinstance(code, str) or not re.fullmatch("[A-Z]{2}", code)
+                for url, code in national.items())):
+        raise ValueError("Unknown national section")
+    reads = Counter()
     with ThreadPoolExecutor(max_workers=5) as pool:
         list(pool.map(Publisher.load, sites))
         leads = [(p, url, label) for p in sites for url, label in p.links.items() if url not in prior
@@ -338,7 +367,8 @@ def discover(request):
                       and any(i not in checked for i in (a,b))
                       and all(i in pages or (i not in checked and not leads[i][0].stopped
                               and leads[i][0].requests < PER_HOST) for i in (a,b))]
-            for a, b in reserve + sorted(spread_events(usable,labels), key=priority):
+            ordered = sorted(spread_events(usable, labels), key=priority)
+            for a, b in reserve + balance_national(ordered, leads, national, reads):
                 if leads[a][0] is leads[b][0]:
                     continue
                 if any(i in checked and i not in pages for i in (a, b)):
@@ -360,6 +390,8 @@ def discover(request):
             jobs = {i: pool.submit(p.read, leads[i][1], now) for p, i in wave.items()}
             for i, job in jobs.items():
                 checked.add(i)
+                if code := national.get(leads[i][0].section):
+                    reads[code] += 1
                 page = job.result()
                 if page:
                     pages[i] = page

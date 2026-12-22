@@ -363,6 +363,27 @@ class DiscoveryTests(unittest.TestCase):
                 'Ferry serves Kerch railway passengers']
         self.assertEqual(d.spread_events([(0,1),(0,2),(3,4)],labels),[(0,1),(3,4),(0,2)])
 
+    def test_national_priority_only_reorders_existing_distinct_matches(self):
+        urls = ["https://example.org/" + str(i) for i in range(10)]
+        class Site:
+            def __init__(self, path):
+                self.section = path
+
+        labels = ["Marseille library opens", "Lyon library opens",
+                  "Harbour train launch", "Edinburgh train launch",
+                  "Ankara rail tunnel opens", "Ankara rail tunnel starts service",
+                  "Dhaka earthquake damages roads", "Earthquake in Dhaka closes schools",
+                  "Ottawa budget debate", "Ottawa budget debate"]
+        leads = [(Site(path), "", label) for path, label in zip(urls, labels)]
+        pairs = [(i, i+1) for i in range(0, 10, 2)]
+        codes = dict(zip(urls[4:], ["TR", "TR", "BD", "BD", "CA", "CA"]))
+        ordered = d.balance_national(pairs, leads, codes, d.Counter(TR=3))
+        self.assertEqual(ordered, [pairs[0], pairs[1], pairs[3], pairs[2], pairs[4]])
+        self.assertCountEqual(ordered, pairs)
+        self.assertEqual(d.balance_national(pairs, leads, {}, d.Counter()), pairs)
+        with self.assertRaises(ValueError):
+            d.discover({**REQUEST, "national": {"https://outside.invalid/foreign": "US"}})
+
     def test_limit_batch_to_five_per_publisher_and_64_overall(self):
         domains = ["bbc.com","dawn.com","nasa.gov","who.int","apnews.com","arstechnica.com",
                    "europa.eu","aljazeera.com","theguardian.com","theverge.com"]
