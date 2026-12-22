@@ -91,6 +91,51 @@ def check_policy(root):
     print('Publication audit passed.',len(pages),'PTD articles, no retired publications.')
 
 
+
+def check_editions(root):
+    """Keep earlier PTD editions addressable when live publication rolls forward."""
+    import subprocess
+
+    def load(file, digest):
+        text = (root / 'data' / file).read_text(encoding='utf-8').rstrip()+'\n'
+        assert hashlib.sha256(text.encode()).hexdigest() == digest, 'Edition changed or truncated: '+file
+        return json.loads(text)
+
+    expected = '03e2cc002794651c3b3a2c0a6b17769afe4ba16672f54da041d98f5f83a0ca8b'
+    index = load('ptd-editions-v1.json', expected)
+    timeline = (root / 'assets/ptd-timeline.js').read_text(encoding='utf-8')
+    assert 'ptd-editions-v1.json' in timeline and expected in timeline, 'Reader no longer points to the archive'
+    assert 'ptd-timeline.js' in (root / 'index.html').read_text(encoding='utf-8')
+    assert index['public_only'] is True and index['publisher']=='PTD Today' and index['version']==1
+    ids, months = set(), {}
+    for key, stamp, kind, title, topic, countries, region, basis in index['items']:
+        assert re.fullmatch(r'[a-f0-9]{24}',key) and key not in ids and title.strip()
+        assert kind in ('scenario','desk','headline','brief') and basis in ('publication','commit')
+        assert dt.datetime.fromisoformat(stamp.replace('Z','+00:00')).tzinfo is not None
+        ids.add(key)
+        months.setdefault(stamp[:7],set()).add(key)
+    assert len(ids)==2757 and set(index['months'])==set(months)
+    for month, keys in months.items():
+        issue = load('ptd-issue-'+month+'.json',index['months'][month])
+        assert issue['month']==month and set(issue['bodies'])==keys, 'Missing article in '+month
+        for text in issue['bodies'].values():
+            assert text and all(tag in ('h','p','li') and value.strip() for tag,value in text)
+
+    news = 'data/ptd-ai-news.json'
+    for file in (news,'data/ptd-world-briefs.json'):
+        items = json.loads((root / file).read_text(encoding='utf-8'))['items']
+        assert not ids.intersection(x['id'] for x in items), 'Duplicate archived and current ID'
+    # During scheduled publishing, HEAD is the edition still on the site.
+    # Reject a rewritten date or a dropped story before committing the next run.
+    if (root / '.git').exists():
+        previous = subprocess.check_output(['git','-C',str(root),'show','HEAD:'+news])
+        latest = json.loads((root / news).read_text(encoding='utf-8'))['items']
+        dated = {x['id']:x['published_at'] for x in latest}
+        for earlier in json.loads(previous)['items']:
+            assert dated.get(earlier['id'])==earlier['published_at'], 'Lost or redated news: '+earlier['id']
+    print('Publication history passed.',len(ids),'archived entries in',len(months),'monthly files.')
+
+
 def check_slots():
     now=dt.datetime(2026,12,21,12,17,tzinfo=UTC)
     def row(n,hour,state='completed'):
@@ -117,3 +162,4 @@ if __name__=='__main__':
         sys.exit('Checks require assertions.')
     check_slots()
     check_policy(ROOT)
+    check_editions(ROOT)
