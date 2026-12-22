@@ -146,7 +146,27 @@ def check_slots():
     assert not choose([current,row(170,9)],200,now)
     assert not choose([current,row(170,10,'in_progress')],200,now)
     assert not choose([current],200,now.replace(hour=16))
-    assert not choose([{**current,'run_attempt':2}],200,now)
+    rerun={**current,'run_attempt':2}
+    assert not choose([rerun],200,now,attempt=2)
+    failed={**row(170,9),'conclusion':'failure'}
+    assert choose([current,failed],200,now)=='retry'
+    assert choose([current,{**failed,'conclusion':'timed_out'}],200,now)=='retry'
+    for status in ('success','cancelled','skipped',None):
+        assert not choose([current,{**failed,'conclusion':status}],200,now)
+    assert not choose([current,failed,{**failed,'id':172}],200,now)
+    assert not choose([current,{**failed,'run_attempt':2}],200,now)
+    assert not choose([current,failed],200,now,published=['2026-12-21T08:00:00Z'])
+    assert not choose([current],200,now,published=['2026-12-21T10:40:00Z'])
+    assert choose([current,failed],200,now,published=['2026-12-21T07:59:59Z'])=='retry'
+    previous={**failed,'id':200}
+    assert choose([rerun],200,now,attempt=2,previous=previous)=='retry'
+    assert not choose([rerun],200,now,attempt=2,previous=failed)
+    assert not choose([rerun],200,now,attempt=2,previous={**previous,'conclusion':'success'})
+    assert not choose([rerun,failed],200,now,attempt=2,previous=previous)
+    assert not choose([{**current,'run_attempt':3}],200,now,attempt=3,previous=previous)
+    assert not choose([rerun],200,now,attempt=2,previous=previous,published=['2026-12-21T08:01:00Z'])
+    assert choose([current,row(220,12,'queued')],200,now)=='primary'
+    assert not choose([current,row(220,12,'in_progress')],200,now)
     assert choose([current,{**row(180,8),'head_branch':'test'}],200,now)
     try:
         choose([row(88,11)],200,now)
