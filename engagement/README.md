@@ -23,3 +23,9 @@ Sign in to PTD Today, open MY TIMELINE, enable private history, open an article/
 ## Costs and retention
 
 No OpenAI calls are made by the history service or YouTube workflow. Cloudflare and YouTube API usage are subject to account quotas and billing. The service keeps history until users delete it; rate-limit records contain only hashed actor, hour and count. Use the operator account deletion process for associated rows in the separate D1 database. Do not log request bodies or bearer tokens.
+
+## Deploying the discussion service from the Cloudflare editor
+
+The reviewed, single-module version in `dashboard.txt` is built with `node engagement/dashboard.mjs`. Changes to either Worker source need a rebuild. Tests compare the exact result and execute it against SQLite. Bind only the dedicated database as DB and apply schema.sql before activation. Add approved moderator account IDs via Worker settings. The Worker rejects comment submissions while this list is empty.
+
+The public site checks GET /v1/discussion-ready from its own origin without authentication before requesting article activity. It expects ptd-discussion-v1. This check is independent of private history settings. The separate PTD view counter receives only a public item identifier. No account credentials go to the counter.
