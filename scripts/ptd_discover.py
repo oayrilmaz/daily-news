@@ -308,7 +308,7 @@ def discover(request):
         raise ValueError("Missing time zone")
     now = now.astimezone(dt.timezone.utc)
     sections, hosts = request["sections"], request["domains"]
-    if not (2 <= len(sections) <= 52 and 1 <= len(hosts) <= 100):
+    if not (2 <= len(sections) <= 64 and 1 <= len(hosts) <= 100):
         raise ValueError("Invalid section batch")
     deadline = time.monotonic() + HORIZON
     sites = [Publisher(url, hosts, deadline) for url in sections]

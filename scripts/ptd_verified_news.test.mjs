@@ -283,7 +283,7 @@ test('replay of the screenshot counts with no new page proof is still rejected, 
   assert.equal(readFileSync(f,'utf8'),previous);assert(!existsSync(join(r,'ai-news')));
 });
 
-import {generate as publish, sectionsFor} from './ptd_verified_news.mjs';
+import {generate as publish, sectionsFor, productionRequests} from './ptd_verified_news.mjs';
 
 // These exercise the live entry point with no network. The Python fixture
 // drives the real parser, robot policies, matching and publisher reader.
@@ -298,17 +298,19 @@ const verifiedFixture=directReport();
 function currentReport(){return structuredClone(verifiedFixture);}
 const directDraft={...draft,sources:[{page_id:'P1',kind:'reporting'},{page_id:'P2',kind:'reporting'}]};
 
-test('all three rotations stay on approved hosts, one section per publisher',()=>{
-  for(let i=0;i<24;i+=8){
-    const sites=sectionsFor(Date.UTC(2026,11,20,i));
-    assert.equal(sites.length,52);
+test('all rotations and recovery use approved hosts, one section per publisher',()=>{
+  for(let i=0;i<24;i+=8)for(const backup of [false,true]){
+    const at=Date.UTC(2026,11,20,i);
+    const sites=sectionsFor(at,backup);
+    assert.equal(sites.length,64);
+    if(backup)assert.notDeepEqual(sites,sectionsFor(at));
     for(const site of ['mexiconewsdaily.com','agenciabrasil.ebc.com.br','www.graphic.com.gh','www.rnz.co.nz'])
       assert(sites.some(s=>new URL(s).hostname===site));
     assert.equal(sites.length,new Set(sites.map(s=>new URL(s).hostname)).size);
     for(const s of sites){
       const u=new URL(s);
       assert.equal(u.protocol,'https:');
-      assert(DOMAINS.includes(u.hostname.replace(/^www\./,'')));
+      assert(DOMAINS.includes(u.hostname.replace(/^www\./,''))||u.hostname==='news.un.org'&&DOMAINS.includes('un.org'));
       assert(!u.username&&!u.port&&!u.search&&!u.hash);
     }
   }
@@ -441,7 +443,7 @@ test('a valid pair survives an unrelated invalid draft and a denied third source
   assert.equal(edition.added.length,1);assert.equal(edition.added[0].title,draft.title);
 });
 
-test('production cap and errors preserve the no-retry policy',async t=>{
+test('the daily cap prevents discovery and the underlying API function performs one request',async t=>{
   const dir=root(t);mkdirSync(join(dir,'data'));
   const file=join(dir,'data/ptd-ai-news.json');
   writeFileSync(file,JSON.stringify({version:1,public_only:true,items:[],verified_run_day:'2026-12-19',verified_runs_today:3}));
@@ -540,7 +542,7 @@ test('a later dated passage reaches the independent reviewer exactly, with no wr
   assert(!readFileSync(join(dir,'data/ptd-ai-news.json'),'utf8').includes('PRIVATE_MARKER'));
 });
 
-test('the direct evidence budget still fits eight distinct pairs, with no page cut to a single passage',async t=>{
+test('the larger direct evidence budget fits twelve distinct pairs with at least two passages each',async t=>{
   const report=sampleReport(24);
   report.pairs=Array.from({length:12},(_,i)=>[2*i,2*i+1]);
   for(const p of report.pages){
@@ -549,9 +551,10 @@ test('the direct evidence budget still fits eight distinct pairs, with no page c
   let calls=0;
   const ask=(_s,input)=>{
     calls++;
-    assert(input.pages.length>=16&&input.pages.length<=20);
+    assert.equal(input.max_stories,12);
+    assert.equal(input.pages.length,24);
     assert(input.pages.every(p=>p.passages.length>=2));
-    assert(input.pages.flatMap(p=>p.passages).map(p=>p.text).join('').length<=16000);
+    assert(input.pages.flatMap(p=>p.passages).map(p=>p.text).join('').length<=32000);
     return {value:{stories:[],decisions:Object.fromEntries(Object.keys(input.candidate_pairs).map(k=>[k,'date_unclear']))}};
   };
   await assert.rejects(publish(root(t),now,ask,()=>report),/event date unclear/);
@@ -651,7 +654,7 @@ test('full batch review retains the cited evidence under the total limit and nev
     }
     const sources=input.drafts.flatMap(d=>d.sources);
     assert.equal(sources.length,16);
-    assert(sources.flatMap(s=>s.passages).map(p=>p.text).join('').length<=16000);
+    assert(sources.flatMap(s=>s.passages).map(p=>p.text).join('').length<=32000);
     sources.forEach((s,i)=>{
       assert(s.passages.every(p=>report.pages[i].lines.includes(p.text)));
       assert(before[i].passages.every(p=>s.passages.some(q=>q.text===p.text)));
@@ -857,6 +860,100 @@ test('two distinct verified developments appear in a single edition, in one writ
     assert(urls.includes('https://ptdtoday.com'+item.share));
     assert(readFileSync(join(dir,item.share.slice(1)),'utf8').includes(item.title));
   }
+});
+
+
+test('a temporary error retries only the affected request and honors Retry-After',async t=>{
+  const stages=[],waits=[];
+  mockApi(t,body=>{
+    stages.push(body.text.format.name);
+    if(stages.length===1)return completed({decisions:{P1_P2:'drafted'},stories:[directDraft]},[]);
+    if(stages.length===2)return Response.json({error:{code:'rate_limit_exceeded'}},
+      {status:429,headers:{'Retry-After':'25'}});
+    return completed({reviews:[passageApproval]},[]);
+  });
+  const directory=root(t);
+  const result=await publish(directory,now,productionRequests(ms=>waits.push(ms)),currentReport);
+  assert.deepEqual(waits,[25000]);
+  assert.deepEqual(stages,['ptd_write_from_sources','ptd_review_from_sources','ptd_review_from_sources']);
+  assert.equal(result.added.length,1);
+  assert.equal(JSON.parse(readFileSync(join(directory,'data/ptd-ai-news.json'))).verified_runs_today,1);
+});
+
+test('one retry per run even if drafting and review both encounter a temporary error',async t=>{
+  const dir=root(t),waits=[];
+  let calls=0;
+  mockApi(t,()=>{
+    if(++calls===2)return completed({decisions:{P1_P2:'drafted'},stories:[directDraft]},[]);
+    return new Response('PRIVATE_MARKER',{status:503});
+  });
+  await assert.rejects(publish(dir,now,productionRequests(ms=>waits.push(ms)),currentReport),
+    e=>/Source review HTTP 503/.test(e.message)&&!e.message.includes('PRIVATE_MARKER'));
+  assert.deepEqual(waits,[15000]);
+  assert.equal(calls,3);
+  assert(!existsSync(join(dir,'data/ptd-ai-news.json')));
+});
+
+test('quota, authentication and long rate limits receive no immediate retry',async t=>{
+  const failures=[[429,'insufficient_quota'],[401,'invalid_api_key'],[429,'rate_limit_exceeded']];
+  let calls=0;
+  mockApi(t,()=>{
+    const [status,code]=failures[calls++];
+    return Response.json({error:{code}},{status,headers:{'Retry-After':calls===3?'90':'1'}});
+  });
+  for(const [status] of failures)await assert.rejects(
+    publish(root(t),now,productionRequests(()=>assert.fail('unexpected retry')),currentReport),
+    new RegExp('Drafting HTTP '+status));
+  assert.equal(calls,3);
+});
+
+test('recovery reads the alternate sections and keeps a completed editorial rejection final',async t=>{
+  const report=currentReport(),dir=root(t),waits=[];
+  for(const p of report.pages)p.section=sectionsFor(now,true).find(s=>new URL(s).host===new URL(p.url).host);
+  report.sites=[];
+  let calls=0;
+  mockApi(t,()=>++calls===1?completed({decisions:{P1_P2:'drafted'},stories:[directDraft]},[]):
+    completed({reviews:[{...passageApproval,approved:false,reason:'too_close_to_source'}]},[]));
+  await assert.rejects(publish(dir,now,productionRequests(ms=>waits.push(ms)),request=>{
+    assert.deepEqual(request.sections,sectionsFor(now,true));
+    return report;
+  },{},true),/wording too close/);
+  assert.equal(calls,2);
+  assert.deepEqual(waits,[]);
+  assert(!existsSync(join(dir,'ai-news')));
+});
+
+test('review twelve distinct drafts before applying the eight-story publication cap',async t=>{
+  const report=sampleReport(24),dir=root(t),stats={};
+  const events=['Lyon opens a public library','Rennes completes repairs on an old theatre',
+    'Rouen introduces a tram service','Marseille unveils transport plan',
+    'Paris expands cycle lane network','Amiens holds annual music festival',
+    'Lille launches language course','Chartres unveils restored church windows',
+    'Caen expands its science museum','Nice inaugurates a promenade',
+    'Nantes airport returns to service','Toulouse restores freight railway operations'];
+  report.pairs=events.map((_,i)=>[i*2,i*2+1]);
+  const ask=(_system,input,_format,name)=>{
+    if(name==='ptd_write_from_sources'){
+      assert.equal(input.max_stories,12);
+      const pairs=Object.entries(input.candidate_pairs);
+      assert.equal(pairs.length,12);
+      return {value:{decisions:Object.fromEntries(pairs.map(([key])=>[key,'drafted'])),
+        stories:pairs.map(([,pair],i)=>({...directDraft,title:events[i],
+          sources:pair.map(page_id=>({page_id,kind:'reporting'}))}))}};
+    }
+    assert.equal(input.drafts.length,12);
+    return {value:{reviews:input.drafts.map(d=>({id:d.id,approved:d.id>2,
+      reason:d.id===1?'not_independent':d.id===2?'too_close_to_source':'verified',
+      checked_source_ids:d.sources.map(s=>s.source_id),supporting_passages:d.sources.map(s=>s.passages[0].id)}))}};
+  };
+  const result=await publish(dir,now,ask,()=>report,stats);
+  assert.equal(stats.approved,10);
+  assert.deepEqual(result.added.map(x=>x.title),events.slice(2,10));
+  const feed=JSON.parse(readFileSync(join(dir,'data/ptd-ai-news.json'),'utf8'));
+  assert.equal(feed.items.length,8);
+  assert.equal(feed.used_keys.length,16);
+  assert.equal(feed.verified_runs_today,1);
+  assert.equal((readFileSync(join(dir,'sitemap-ptd-news.xml'),'utf8').match(/<loc>/g)||[]).length,8);
 });
 
 import './ptd_world.test.mjs';
