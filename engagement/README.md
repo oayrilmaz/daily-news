@@ -10,7 +10,7 @@ This is a separate Worker and D1 database. It is not the PASSKOD Worker or the C
 4. Copy `wrangler.toml.example` to `wrangler.toml` and replace `REPLACE_WITH_NEW_D1_DATABASE_ID` with that exact ID. Verify Worker name `ptdtoday-article-engagement`, binding `DB`, and the account's workers.dev subdomain `ptdtoday`. Keep the local config outside Git if desired; never commit tokens or secrets.
 5. Apply the additive schema: `npx wrangler d1 execute ptdtoday-article-engagement --remote --file schema.sql --config wrangler.toml`. This creates missing tables without dropping existing ones.
 6. Deploy only this Worker: `npx wrangler deploy --config wrangler.toml`. The expected URL is `https://ptdtoday-article-engagement.ptdtoday.workers.dev`. If the account/subdomain differs, stop and update the frontend endpoint deliberately. Do not deploy to `passkod-web` or `ptdtoday-cosmos-life`.
-7. For comment moderation, configure `MODERATOR_USER_IDS` with the actual COSMOS account ID(s), not usernames. Do not guess. Without a moderator, comments stay pending. Likes and history do not require this setting.
+7. For comment moderation, configure `MODERATOR_USER_IDS` with the actual COSMOS account ID(s), not usernames. Do not guess. Without a moderator, new submissions are paused. Likes and history do not require this setting.
 
 ## Activate private history separately
 
@@ -26,6 +26,6 @@ No OpenAI calls are made by the history service or YouTube workflow. Cloudflare 
 
 ## Deploying the discussion service from the Cloudflare editor
 
-The reviewed, single-module version in `dashboard.txt` is built with `node engagement/dashboard.mjs`. Changes to either Worker source need a rebuild. Tests compare the exact result and execute it against SQLite. Bind only the dedicated database as DB and apply schema.sql before activation. Add approved moderator account IDs via Worker settings. The Worker rejects comment submissions while this list is empty.
+The reviewed, single-module version in `dashboard.txt` is built with `node engagement/dashboard.mjs`. Changes to either Worker source need a rebuild. Tests compare the exact result and execute it against SQLite. Bind only the dedicated database as DB and apply schema.sql before activation. Connect the COSMOS_AUTH service binding to ptdtoday-cosmos-life. Each signed request uses this binding for GET /api/me with the existing session. Do not bind any COSMOS database or proxy other URLs. If identity cannot be verified, signed actions fail closed. Add approved moderator account IDs via Worker settings. The Worker rejects comment submissions while this list is empty.
 
 The public site checks GET /v1/discussion-ready from its own origin without authentication before requesting article activity. It expects ptd-discussion-v1. This check is independent of private history settings. The separate PTD view counter receives only a public item identifier. No account credentials go to the counter.
