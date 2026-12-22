@@ -343,6 +343,13 @@ function readerActions(panel,item){
     const a=el('a','',place.name);a.href='/?country='+code;related.append(a);
   }
   if(related.childElementCount){related.prepend(el('span','','More from'));panel.append(related);}
+  const links=el('div','ptd-article-help');
+  if(!item.channel){
+    const info=el('a','','How we report');info.href='/support.html#coverage';links.append(info);
+  }
+  const report=el('a','',item.channel?'Report a listing problem':'Request a correction');
+  report.href='/support.html?item='+encodeURIComponent(item.share)+'#corrections';
+  links.append(report);panel.append(links);
   const nav=el('nav','ptd-story-nav');nav.setAttribute('aria-label','Reading controls');
   const anchor=openPanel.anchor;
   const entries=[...panel.parentElement.querySelectorAll('.ptd-headline')];
@@ -364,7 +371,10 @@ function reveal(node){
 }
 document.addEventListener('keydown',e=>{
   if(e.defaultPrevented||document.querySelector('dialog[open]'))return;
-  if(e.key==='Escape'&&openPanel&&!e.target.closest('textarea,input,[contenteditable]')){e.preventDefault();closeReader(true);}
+  if(e.key==='/'&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!openPanel&&!e.target.closest?.('textarea,input,[contenteditable]')){
+    e.preventDefault();$('readerSearch').click();return;
+  }
+  if(e.key==='Escape'&&openPanel&&!e.target.closest?.('textarea,input,[contenteditable]')){e.preventDefault();closeReader(true);}
 });
 let pendingNews=false;
 function closeReader(focus=false){if(!openPanel)return;forgetStory();const {panel,anchor,actions}=openPanel;actions?.destroy();openPanel=null;
@@ -517,9 +527,10 @@ function render(keep=false){
   const savedToday=front?active.filter(x=>x.day===today&&x.item.archived).length:0;
   const briefs=current.filter(x=>W.isBrief(x.item)).length;
   const auto=current.length-briefs;
+  const updated=current.length?Math.max(...current.map(x=>x.timestamp)):0;
   const summary=front&&current.length ? [!worldFailed&&auto&&auto+' AI News',
     briefs&&briefs+(briefs===1?' World Brief':' World Briefs'),reach>1&&reach+' regions',
-    savedToday&&savedToday+' archived'].filter(Boolean).join(' · ') : '';
+    savedToday&&savedToday+' archived',updated&&'Updated '+clock.format(updated)].filter(Boolean).join(' · ') : '';
   const status=[summary,filters.query,lane!=='news'&&filters.day?nice(filters.day):'',
     isFiltered?active.length+(active.length===1?' entry':' entries'):'',
     lane==='news'&&worldFailed&&active.length?'Live updates unavailable':'',lane==='news'&&briefFailed&&active.length?'Briefing unavailable':'',

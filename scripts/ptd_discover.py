@@ -182,6 +182,11 @@ class Publisher:
 def overlaps(labels, pages=None):
     """Sparse term index. A match is a reason to read, never to publish."""
     words = [tokens(label) for label in labels]
+    # Distinguish names from the surrounding description. A shared head of
+    # state or country alone often links unrelated reports on the same day.
+    # Use case only to order reads, never to exclude or verify a source.
+    descriptive = [specific(tokens(" ".join(w for w in label.split() if w.islower())))
+                   for label in labels]
     if pages:
         # A report can supply names absent from its teaser. Look for these
         # only in links already observed on another approved index.
@@ -210,6 +215,11 @@ def overlaps(labels, pages=None):
         # Reward distinctive corroborating names across desks and avoid
         # re-reading a large cluster of nearly identical syndicated leads.
         score += sum(1 / len(containing[t]) for t in specific(shared))
+        detail = specific(shared) & (descriptive[a] | descriptive[b])
+        if detail and ratio < .86:
+            score += min(3, len(detail)) + min(1, sum(1 / len(containing[t]) for t in detail))
+        elif (descriptive[a] and descriptive[b] and not detail):
+            score *= .45
         matches.append((-score, a, b))
     return [(a, b) for _, a, b in sorted(matches)]
 
@@ -302,6 +312,38 @@ def spread_events(candidates, labels):
     return primary + other
 
 
+def follow_up_matches(pairs, labels, pages):
+    """Move up to two close alternative leads forward for unpaired reports.
+
+    May only reorder already eligible reads. A new outlet must share at
+    least three details with the actual lead or heading, including two
+    details beyond names. The full text must still pass event matching.
+    """
+    if not pages or len(pairs) <= 4:
+        return pairs
+    indexes = list(pages)
+    paired = {indexes[i] for pair in event_pairs(list(pages.values())) for i in pair}
+    selected, seen = [], set()
+    for i, (a, b) in enumerate(pairs):
+        if b in pages:
+            a, b = b, a
+        if a not in pages or b in pages or a in paired or a in seen:
+            continue
+        source = pages[a]["heading"] + " " + pages[a]["lines"][0]
+        terms = specific(tokens(source) & tokens(labels[b]))
+        details = specific(tokens(" ".join(w for w in source.split() if w.islower())))
+        if (len(terms) < 3 or len(terms & details) < 2 or
+                tokens(pages[a]["heading"]) == tokens(labels[b])):
+            continue
+        seen.add(a)
+        if i >= 4:
+            selected.append(i)
+        if len(seen) == 2:
+            break
+    return pairs[:4] + [pairs[i] for i in selected] + [
+        p for i, p in enumerate(pairs[4:], 4) if i not in selected]
+
+
 def balance_national(pairs, leads, national, reads):
     """Move up to two promising local matches forward after the top world leads.
 
@@ -368,6 +410,7 @@ def discover(request):
                       and all(i in pages or (i not in checked and not leads[i][0].stopped
                               and leads[i][0].requests < PER_HOST) for i in (a,b))]
             ordered = sorted(spread_events(usable, labels), key=priority)
+            ordered = follow_up_matches(ordered, labels, pages)
             for a, b in reserve + balance_national(ordered, leads, national, reads):
                 if leads[a][0] is leads[b][0]:
                     continue
