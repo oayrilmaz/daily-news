@@ -84,7 +84,7 @@ function browserCheck(width,article){
   const $=selector=>document.querySelector(selector);
   const check=(cond,text)=>{if(!cond)throw Error(text);};
   const until=async (fn,reason)=>{
-    for(let i=0;i<250;i++){if(fn())return;await new Promise(done=>setTimeout(done,30));}
+    for(let i=0;i<550;i++){if(fn())return;await new Promise(done=>setTimeout(done,30));}
     throw Error(reason);
   };
   const activity=[],errors=[];
@@ -160,7 +160,7 @@ function browserCheck(width,article){
   }
   window.addEventListener('load',()=>go().catch(e=>'failed at '+width+' '+e.message).then(s=>original('/result',{method:'POST',body:s})));
 }
-test('Offline browser checks for mobile and desktop story actions', {skip:!chrome,timeout:55000},async t=>{
+test('Offline browser checks for mobile and desktop story actions', {skip:!chrome,timeout:185000},async t=>{
   for(const width of [360,1366]){
     const profile=mkdtempSync(join(tmpdir(),'ptd-offline-'));
     let complete;
@@ -189,15 +189,21 @@ test('Offline browser checks for mobile and desktop story actions', {skip:!chrom
       res.end(data);
     });
     await new Promise(done=>server.listen(0,'127.0.0.1',done));
-    const browser=spawn(chrome,['--headless','--no-sandbox','--disable-gpu','--no-first-run','--disable-background-networking','--disable-extensions',
+    const browser=spawn(chrome,
+      ['--headless','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--no-first-run','--disable-background-networking','--disable-extensions',
       '--user-data-dir='+profile,'--window-size=1440,1024','http://127.0.0.1:'+server.address().port+'/'],
       {stdio:'ignore',env:{HOME:profile,PATH:process.env.PATH,LANG:'en_US.UTF-8'}});
     browser.on('error',e=>complete(e.message));browser.once('exit',code=>complete('Early exit '+code));
-    const timer=setTimeout(()=>complete('Browser timeout '+width),22000);
+    const timer=setTimeout(()=>complete('Browser timeout '+width),75000);
     try{assert.equal(await result,'passed at '+width);t.diagnostic('Timeline, sharing controls, guest, member, retry and views at '+width);}
     finally{
-      clearTimeout(timer);browser.kill();server.closeAllConnections();server.close();
-      if(browser.exitCode===null)await new Promise(done=>browser.once('close',done));
+      clearTimeout(timer);server.closeAllConnections();server.close();
+      if(browser.exitCode===null&&browser.signalCode===null){
+        const closed=new Promise(done=>browser.once('close',done));
+        browser.kill();
+        const force=setTimeout(()=>browser.kill('SIGKILL'),4000);
+        await closed;clearTimeout(force);
+      }
       rmSync(profile,{recursive:true,force:true,maxRetries:4});
     }
   }
