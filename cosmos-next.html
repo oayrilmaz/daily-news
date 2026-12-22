@@ -5286,13 +5286,15 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
         const result=await api('/api/unified/ask',{
           method:'POST',body:JSON.stringify(payload),signal:controller.signal
         });
-        if(token!==session||localStorage.getItem(TOKEN_KEY)!==session||!askStatus.isConnected)return;
+        if(token!==session||localStorage.getItem(TOKEN_KEY)!==session){
+          location.replace('/?view=mine');return;
+        }
+        if(!askStatus.isConnected)return;
         const cosmosId=String(result?.cosmos_id||'').trim();
         if(!cosmosId)throw new Error('COSMOS responded but did not confirm a saved moment. Check My timeline before trying again.');
+        window.PTDMoments?.announce();
         void window.PTDHistory?.record('question',cosmosId,question);
         askStatus.textContent='Your Moment was saved. Opening the answer…';
-        // Attempt to open before changing the sheet. The old flow closed the
-        // sheet first and silently ignored openCosmos(false).
         weekMetroCacheKey='';weekMetroPopId=null;
         const opened=await cosmosRevealSavedAskV92(cosmosId,question,result);
         if(opened)toastMsg('Saved privately to My Timeline.',3900);
@@ -5547,7 +5549,14 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
     };
     function refresh(){
       const focus=byId.get(focusId);if(!focus||!panel)return;
-      $('cosmosPathHeading').textContent=focus.question||'Explore a discovery';
+      const [asked,report]=String(focus.question||'Explore a discovery').split('\n\nPTD Today · ');
+      $('cosmosPathHeading').textContent=report?.split('\n')[1]||asked;
+      let angle=$('ptdDiscoveryAngle');
+      if(!angle){
+        angle=document.createElement('p');angle.id='ptdDiscoveryAngle';
+        $('cosmosPathHeading').after(angle);
+      }
+      angle.hidden=!report;angle.textContent=report?asked:'';
       if($('cosmosPathLead'))$('cosmosPathLead').textContent=cosmosStudioExcerpt(focus);
       if($('cosmosPathStamp'))$('cosmosPathStamp').textContent=cosmosLocalStamp(focus.created_at);
       if($('cosmosPathConfidence'))$('cosmosPathConfidence').textContent=[String(focus.intelligence?.epistemic_state||'Exploration'),focus.intelligence?.confidence?'Confidence: '+String(focus.intelligence.confidence):''].filter(Boolean).join(' · ');
@@ -5602,6 +5611,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
       try{
         const result=await api('/api/unified/ask/'+encodeURIComponent(item.id)+'/followup',{method:'POST',body:JSON.stringify({question,parent_turn_id:$('unifiedParentTurn').value})});
         if(!result.cosmos_id)throw new Error('Saved branch moment ID is missing.');
+        window.PTDMoments?.announce();
         void window.PTDHistory?.record('question',String(result.cosmos_id),question);
         weekMetroCacheKey='';weekMetroPopId=null;
         await cosmosRevealSavedAskV92(String(result.cosmos_id),question,result);
@@ -8140,6 +8150,7 @@ async function uploadFile(file){
     try{
       const forOwnCircle=compose.recipient_mode==='self' && compose.circle_audience==='connections';
       const out=await api("/api/cosmos",{method:"POST",body:JSON.stringify(compose)});
+      if(out?.id)window.PTDMoments?.announce();
       if(out?.id&&!ptdDeepLink&&['create','video'].includes(ptdTool)&&compose.unlock_mode==='now'&&compose.recipient_mode==='self'&&!forOwnCircle){
         location.assign('/?view=mine');return;
       }

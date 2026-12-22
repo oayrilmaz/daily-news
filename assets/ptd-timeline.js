@@ -22,7 +22,7 @@ const W=window.PTDWorld;
 let live=[],desk=[],briefFailed=false;
 let newsRows=[],videoRows=[],myRows=[],historyItems=[],historyMore=false,historyEnabled=false,historyError='',historySeq=0,historyBusy=false,openPanel=null,videoFailed=false;
 const H=window.PTDHistory,M=window.PTDMoments;
-let cursor=null,reading=false,signInNeeded=false;
+let cursor=null,reading=false,signInNeeded=false,updateDue=false;
 let publicFilters=null,mineFilters={...defaults};
 const activityLabels={article:'Article opened',video:'Video opened',question:'AI question',discovery:'Discovery opened',search:'Search',like:'Liked',comment:'Commented',share:'Shared link'};
 // A stale cache, bookmark or old session must never restore an imported lane.
@@ -422,6 +422,9 @@ function closeReader(focus=false){if(!openPanel)return;forgetStory();const {pane
    const bounds=anchor.getBoundingClientRect();
    if(bounds.top<topHeight()||bounds.bottom>innerHeight)reveal(anchor);
  }
+ if(updateDue&&lane==='mine'&&!reading&&!historyBusy)queueMicrotask(()=>{
+   if(updateDue&&!openPanel&&lane==='mine'&&!reading)void loadMoments(false,true);
+ });
  if(pendingNews)queueMicrotask(()=>{
    if(openPanel||!pendingNews)return;
    pendingNews=false;if(lane!=='news')return;
@@ -528,7 +531,7 @@ function emptyMine(){
 }
 async function loadMoments(more=false,quiet=false){
   const seq=++historySeq,session=M.token();
-  signInNeeded=false;historyError='';historyBusy=!!session;
+  signInNeeded=false;historyError='';historyBusy=!!session;updateDue=false;
   today=dayOf(Date.now());
   if(!more&&!quiet){cursor=null;myRows=[];all=[];render();}
   else showHistoryTools();
@@ -539,7 +542,9 @@ async function loadMoments(more=false,quiet=false){
     if(quiet&&openPanel)return;
     M.index(page.items);
     const rows=page.items.map(momentRow);
-    const previous=more?myRows:quiet&&cursor&&myRows.length>48?myRows.slice(48):[];
+    // Keep older pages when a new Moment arrives while reading in another tab.
+    const previous=more?myRows:quiet&&myRows.length>48&&page.more?
+      myRows.filter(x=>x.timestamp<=Date.parse(page.more.date)):[];
     const distinct=new Map([...previous,...rows].map(x=>[x.moment.id,x]));
     myRows=[...distinct.values()].sort((a,b)=>b.timestamp-a.timestamp);
     if(!quiet||!previous.length)cursor=page.more;
@@ -553,6 +558,7 @@ async function loadMoments(more=false,quiet=false){
     if(seq===historySeq&&session===M.token()&&lane==='mine'&&!reading){
       historyBusy=false;all=myRows;
       if(!openPanel)render(more||quiet&&!!scrollY);else showHistoryTools();
+      if(updateDue&&!openPanel)void loadMoments(false,true);
     }
   }
 }
@@ -639,7 +645,7 @@ function render(keep=false){
     groups.get(x.day).append(makeHeadline(x,position++));
   }
   if(!dates.length){
-    const text=lane==='news'&&filters.day?'No matching stories on '+nice(filters.day)+'. Use the arrows to visit another edition.':'No matching entries for these filters.';
+    const text=lane==='mine'&&historyBusy?'Loading Moments…':lane==='news'&&filters.day?'No matching stories on '+nice(filters.day)+'. Use the arrows to visit another edition.':'No matching entries for these filters.';
     const box=el('div','ptd-empty',text);
     if(local)box.append(countryVideoButton());
     const b=el('button','ptd-plain','Clear filters');b.type='button';b.onclick=reset;box.append(b);
@@ -837,12 +843,17 @@ async function refresh(){
     if(same)scrollBy(0,same.getBoundingClientRect().top-offset);
   }
 }
+addEventListener('ptd-moments-updated',()=>{
+  if(lane!=='mine'||reading||!M.token())return;
+  if(historyBusy||openPanel){updateDue=true;return;}
+  void loadMoments(false,true);
+});
 document.addEventListener('visibilitychange',()=>{
   if(!document.hidden){if(lane==='mine'){if(!openPanel&&!historyBusy&&!reading)void loadMoments(false,true);}else if(Date.now()-lastCheck>60000||today!==dayOf(Date.now()))refresh();}
 });
 addEventListener('pageshow',event=>{if(event.persisted){if(lane==='mine')void loadHistory();else refresh();}});
 addEventListener('ptd-account-changed',()=>{
-  historySeq++;myRows=[];historyItems=[];reading=false;mineFilters={...defaults};cursor=null;
+  historySeq++;myRows=[];historyItems=[];reading=false;updateDue=false;mineFilters={...defaults};cursor=null;
   if(lane==='mine'){
     closeReader();filters={...defaults};all=[];$('search').value='';render();void loadHistory();
   }

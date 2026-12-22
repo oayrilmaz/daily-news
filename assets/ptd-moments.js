@@ -39,6 +39,15 @@ async function call(route,session,body){
   if(session!==token())throw Error('Account changed.');
   return data;
 }
+// No account ID, link, text or saved item is broadcast. Each tab reads its own session.
+let channel;
+try{
+  channel=new BroadcastChannel('ptd-moments');
+  channel.onmessage=event=>{
+    if(event.data==='changed')dispatchEvent(new Event('ptd-moments-updated'));
+  };
+}catch{/* Refresh and tab visibility remain available. */}
+function announce(){try{channel?.postMessage('changed');}catch{}}
 function entry(raw){
   if(!idOk(raw?.id)||raw.locked||raw.kind==='sealed'||raw.source!=='mine'||!['created','scheduled'].includes(raw.event))return null;
   const timestamp=Date.parse(raw.date);
@@ -125,7 +134,7 @@ async function save(item,session){
     throw e;
   }
   if(!result?.ok||!idOk(result.id)){uncertain.add(path);throw Error('No confirmation.');}
-  return result.id;
+  announce();return result.id;
 }
 const sources=new WeakMap();
 function addShare(host,url){
@@ -241,7 +250,8 @@ async function previous(question){
   const session=token();
   if(!session||!question)return;
   const page=await list({},session);
-  for(const hit of page.items.filter(x=>x.kind==='answer'&&x.preview===(askMark+question).slice(0,125).trim()).slice(0,3)){
+  const candidates=page.items.filter(x=>x.kind==='answer'&&x.preview===(askMark+question).slice(0,125).trim()).slice(0,3);
+  for(const hit of candidates){
     if(session!==token())return;
     const turn=await answer(hit.id,session).catch(()=>null);
     if(turn?.question===question&&token()===session)return turn;
@@ -260,7 +270,7 @@ function direct(){
   mount(host,item);
   if(extra&&!extra.classList.contains('ptd-investigate'))host.append(extra);
 }
-window.PTDMoments=Object.freeze({token,list,entry,content,mount,addShare,index,open,openLink,previous,signIn,mine});
+window.PTDMoments=Object.freeze({token,list,entry,content,announce,mount,addShare,index,open,openLink,previous,signIn,mine});
 addEventListener('ptd-account-changed',reset);
 addEventListener('pageshow',ensureAccount);
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',direct,{once:true});else direct();

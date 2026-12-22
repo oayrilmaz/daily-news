@@ -260,6 +260,11 @@ function browserCheck(width,article){
     $('[data-lane="mine"]').click();
     await until(()=>document.querySelectorAll('.ptd-headline').length===3,'real Moments');
     check(location.search==='?view=mine'&&!$('#rail').innerText.includes('Locked note'),'private route');
+    const newTab=new BroadcastChannel('ptd-moments');
+    saves.push({...saves[0],content_text:'Another tab just saved this'});
+    newTab.postMessage('changed');
+    await until(()=>document.querySelectorAll('.ptd-headline').length===4,'another tab updated My Timeline');
+    newTab.close();
     check(document.documentElement.scrollWidth<=innerWidth,'overflow on My Timeline');
     const moment=title=>[...document.querySelectorAll('.ptd-headline')].find(a=>a.textContent.includes(title));
     moment('Local video fixture').click();
