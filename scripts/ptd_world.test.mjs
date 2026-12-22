@@ -7,14 +7,19 @@ import {page} from './ptd_verified_news.mjs';
 import '../assets/ptd-catalog.js';
 import '../assets/ptd-world.js';
 const root=fileURLToPath(new URL('../',import.meta.url));
-const rows=readBriefing(root);
+const allRows=readBriefing(root);
+const rows=allRows.filter(x=>x.edition==='ptd_world_20261221');
+const todayRows=allRows.filter(x=>x.edition==='ptd_world_20261222');
 const W=globalThis.PTDWorld;
 const now=Date.parse('2026-12-21T19:55:00Z');
 const regions=lst=>new Set(lst.map(x=>globalThis.PTDCatalog.byCode.get(x.countries[0]).regions[0]));
 test('Desk articles have separate labels, event dates, links and no automated approval claim',()=>{
   assert.equal(rows.length,12);
   assert.equal(regions(rows).size,7);
-  for(const row of rows){
+  assert.equal(todayRows.length,12);
+  assert.equal(regions(todayRows).size,7);
+  assert.equal(new Set(allRows.map(x=>x.share)).size,24);
+  for(const row of allRows){
     assert.equal(readFileSync(root+row.share,'utf8').replace(/\r\n/g,'\n'),page(row));
     assert.equal(row.evidence,undefined);
     assert.equal(row.published_at,undefined);
@@ -37,6 +42,33 @@ test('Automated articles win over repeated coverage and different events still a
   assert.equal(W.merge([{...same,title:'Netanyahu supporters clash with police at Tel Aviv protest'}],rows).length,13);
   assert.equal(W.merge([],rows.concat(rows)).length,12);
 });
+test('new and previous editions retain their publication times and survive an unavailable sibling',async t=>{
+  const at=Date.parse('2026-12-22T14:40:00Z');
+  let invalid='',offline='';
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    assert.equal(options.credentials,'omit');
+    if(url===offline)return new Response('unavailable',{status:503});
+    const raw=readFileSync(root+url,'utf8');
+    return new Response(url===invalid?raw+' ':raw);
+  });
+  const combined=await W.read(true,at);
+  assert.deepEqual(combined,[...todayRows,...rows]);
+  assert.equal(W.merge([],combined).length,24);
+  assert.equal(combined.filter(x=>W.time(x)===Date.parse(todayRows[0].as_of)).length,12);
+  assert.equal(todayRows.filter(x=>x.event_date==='2026-12-21').length,6);
+  assert.deepEqual(W.top(combined,at),W.top(todayRows,at));
+  assert.equal(regions(W.top(combined,at)).size,7);
+  assert(!W.isBrief({...rows[0],as_of:todayRows[0].as_of}));
+  invalid='/data/ptd-world-20261222.json';
+  assert.deepEqual(await W.read(true,at),rows);
+  offline='/data/ptd-world-briefs.json';
+  await assert.rejects(W.read(true,at),/Unexpected briefing/);
+  invalid='';
+  assert.deepEqual(await W.read(true,at),todayRows);
+  for(const file of ['index.html','cosmos-next.html'])
+    assert.match(readFileSync(root+file,'utf8'),/ptd-world\.js\?v=3/);
+});
+
 test('Digest prompts stay local, named places, other dates and private questions stay with Ask',()=>{
   for(const q of ["please share today's global developments.",'I need to see the global top news please!', 'Today’s headlines', 'What is happening around the world today?', 'World news', 'Top global stories'])
     assert.ok(W.globalRequest(q),q);
@@ -147,6 +179,16 @@ test('The exact request stops private submission, reads two fixed feeds and surv
   await new Promise(r=>setImmediate(r));
   assert.equal(f.box.hidden,true);
   assert.equal(f.cards().length,0);
+});
+test('Ask COSMOS shows current global stories first while keeping the earlier edition accessible',async t=>{
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-22T14:40:00Z'));
+  const f=askFixture(t,"provide today's global developments",url=>new Response(readFileSync(root+url)));
+  assert.deepEqual(f.send(),{prevented:true,stopped:true});
+  await eventually(()=>f.cards().length===10);
+  assert(f.cards().every(card=>todayRows.some(row=>row.title===card.children[0].textContent)));
+  assert.equal(f.urls.length,3);
+  assert.ok(f.urls.every(([u,m,b])=>u.startsWith('/data/')&&!m&&!b));
+  assert.match(f.box.children[0].textContent,/Last 24 hours/);
 });
 test('Top counts, lost feeds and dated fallback never submit the private question',async t=>{
   let clock=now,offline=false;

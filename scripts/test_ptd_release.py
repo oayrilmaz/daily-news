@@ -12,6 +12,12 @@ sys.path.insert(0,str(ROOT/'scripts'))
 from ptd_slot import choose, UTC, dt
 
 
+DESK_EDITIONS = {
+    'data/ptd-world-briefs.json': ('2026-12-21', '784e06186c213fe93fac03dc1fbe8e25c2f0f3b91d62798f5799173f3d8e73ea'),
+    'data/ptd-world-20261222.json': ('2026-12-22', '6c8da3f9bf07445dbcb422d2df0c3daaf6725f2ab14daf4700bd50e9eb60f48d'),
+}
+
+
 def check_policy(root):
     html=(root/'index.html').read_text(encoding='utf-8')
     timeline=(root/'assets/ptd-timeline.js').read_text(encoding='utf-8')
@@ -55,20 +61,23 @@ def check_policy(root):
         for url in re.findall(r'(?i)(?:href|src|content)=["\']((?:https?:)?//[^"\']+)',article):
             assert urlsplit(url).netloc=='ptdtoday.com'
     scheduled_pages=pages.copy()
-    bulletin=(root/'data/ptd-world-briefs.json').read_text(encoding='utf-8')
-    assert hashlib.sha256(bulletin.encode()).hexdigest()=='784e06186c213fe93fac03dc1fbe8e25c2f0f3b91d62798f5799173f3d8e73ea'
-    assert not re.search(r'https?:|www\.|"(?:sources|refs|why_refs|url|channel|evidence)"\s*:',bulletin,re.I)
-    issue=json.loads(bulletin)
-    assert issue['public_only'] is True and len(issue['items'])==12
-    for x in issue['items']:
-        path=x['share']
-        assert re.fullmatch('/ai-news/[a-f0-9]{24}\\.html',path) and path not in pages
-        assert x['visibility']=='public' and x['type']=='world_brief' and x['as_of']==issue['as_of']
-        page=(root/path[1:]).read_text(encoding='utf-8')
-        assert 'WORLD BRIEF' in page and 'by automated review' not in page
-        for url in re.findall(r'(?i)(?:href|src|content)=["\']((?:https?:)?//[^"\']+)',page):
-            assert urlsplit(url).netloc=='ptdtoday.com'
-        pages.add(path)
+    for file, (day, digest) in DESK_EDITIONS.items():
+        bulletin=(root/file).read_text(encoding='utf-8')
+        assert hashlib.sha256(bulletin.encode()).hexdigest()==digest
+        assert not re.search(r'https?:|www\.|"(?:sources|refs|why_refs|url|channel|evidence)"\s*:',bulletin,re.I)
+        issue=json.loads(bulletin)
+        assert issue['as_of'][:10]==day and issue['edition']=='ptd_world_'+day.replace('-','')
+        assert issue['public_only'] is True and len(issue['items'])==12
+        for x in issue['items']:
+            assert x['edition']==issue['edition'] and x['event_date']<=day
+            path=x['share']
+            assert re.fullmatch('/ai-news/[a-f0-9]{24}\\.html',path) and path not in pages
+            assert x['visibility']=='public' and x['type']=='world_brief' and x['as_of']==issue['as_of']
+            page=(root/path[1:]).read_text(encoding='utf-8')
+            assert 'WORLD BRIEF' in page and 'by automated review' not in page
+            for url in re.findall(r'(?i)(?:href|src|content)=["\']((?:https?:)?//[^"\']+)',page):
+                assert urlsplit(url).netloc=='ptdtoday.com'
+            pages.add(path)
     assert pages=={'/'+p.relative_to(root).as_posix() for p in (root/'ai-news').rglob('*.html')},'Unlisted news page'
     for file in root.glob('sitemap*.xml'):
         urls=[node.text for node in ET.parse(file).iter() if node.tag.split('}')[-1]=='loc']
@@ -122,7 +131,7 @@ def check_editions(root):
             assert text and all(tag in ('h','p','li') and value.strip() for tag,value in text)
 
     news = 'data/ptd-ai-news.json'
-    for file in (news,'data/ptd-world-briefs.json'):
+    for file in (news,*DESK_EDITIONS):
         items = json.loads((root / file).read_text(encoding='utf-8'))['items']
         assert not ids.intersection(x['id'] for x in items), 'Duplicate archived and current ID'
     # During scheduled publishing, HEAD is the edition still on the site.
