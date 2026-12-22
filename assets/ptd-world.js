@@ -78,14 +78,38 @@
     const earlier=recent.filter(x=>day(time(x))!==today);
     return [...diverse(current),...diverse(earlier)].slice(0,10);
   }
-  function globalRequest(value) {
-    if(/[^a-zA-Z\s’'.,?!-]/u.test(value)||/\bUS\b/i.test(value))return false;
-    const q=value.toLowerCase().replace(/[’']/g,'').replace(/[^a-z ]/g,' ').trim().replace(/\s+/g,' ');
-    const rest=q.replace(/\b(?:please|can|you|could|give|show|tell|share|me|the|a|an|of|for|i|need|to|see|want|what|is|are|whats|in|happening|happened|going|on|all|around|across|from|right|now|today|todays|latest|biggest|top|main|current|important|global|globally|world|worldwide|international|major|breaking|news|stories|briefing|developments|headlines|events|updates|daily|summary|roundup)\b/g,'').trim();
-    return !rest && (/\b(news|headlines|developments|stories|events|updates|briefing|roundup)\b/.test(q) ||
-      (/\b(happening|happened|going on)\b/.test(q)&&/\b(world|globally|worldwide)\b/.test(q))) &&
-      (/\b(global|world|international|worldwide|globally|today|todays|latest|top|current|major|breaking)\b/.test(q) || /^(news|headlines)$/.test(q));
+  // Only general, present-day digests belong in the public reader. Never
+  // discard a place, subject, historical date or personal qualifier to match.
+  const digestWords = new Set((
+    'please kindly can could would will you i id like want need me help with give show tell share '+
+    'provide list bring get pull up fetch deliver display read find see know summarize summarise outline '+
+    'brief cover catch update fill highlights highlight recap rundown round digest overview snapshot '+
+    'the a an of for to in on at from around across all over what whats is are has been and '+
+    'happening happened going taking place new right now today todays latest biggest top main key '+
+    'current recent most important major breaking leading daily global globally world worlds '+
+    'worldwide international globe news stories briefing developments headlines events updates '+
+    'summary roundup'
+  ).split(' '));
+  function digestSize(value) {
+    if(typeof value!=='string'||value.length>650)return 0;
+    let q=value.normalize('NFKC').toLowerCase().replace(/[’‘']/g,'')
+      .replace(/[.,?!:;–—-]/g,' ').replace(/\s+/g,' ').trim();
+    if(!q||/[^a-z0-9 ]/.test(q)||/\b(?:on|from|for) me\b/.test(q))return 0;
+    q=q.replace(/\b(?:the )?(?:last|past) 24 hours\b/g,'latest')
+      .replace(/\bworld wide\b/g,'worldwide').replace(/\bround up\b/g,'roundup');
+    // Accept an explicit number of top stories, never a year or date.
+    const count=q.match(/\btop (10|[1-9]|one|two|three|four|five|six|seven|eight|nine|ten)\b/);
+    if(count)q=q.replace(count[0],'top');
+    if(!q.split(' ').every(word=>digestWords.has(word)))return 0;
+    const global=/\b(global|world|worlds|globe|international|worldwide|globally)\b/.test(q);
+    const current=/\b(today|todays|latest|top|current|major|breaking|now)\b/.test(q);
+    const digest=/\b(news|headlines|developments|stories|events|updates|briefing|roundup|highlights|recap|digest|rundown)\b/.test(q)||(global&&/\bupdate\b/.test(q));
+    const activity=global&&/\b(happening|happened|going on|taking place|whats new|what is new)\b/.test(q);
+    if(!activity&&!(digest&&(global||current||/^(?:please )?(?:news|headlines)(?: please)?$/.test(q))))return 0;
+    if(!count)return 10;
+    return Number(count[1])||'zero one two three four five six seven eight nine ten'.split(' ').indexOf(count[1]);
   }
+  const globalRequest=value=>digestSize(value)>0;
   function attach({input,button,status}) {
     if(!input||!button||!status) return;
     const box = document.createElement('section');
@@ -104,7 +128,7 @@
       a.target='_blank';a.rel='noopener noreferrer';return a;
     };
     const reset=()=>{request++;button.removeAttribute?.('aria-expanded');box.hidden=true;box.replaceChildren();shortcut.setAttribute('aria-expanded','false');};
-    async function show() {
+    async function show(limit=10) {
       const seq=++request;
       box.hidden=false;
       if(mode)button.setAttribute('aria-expanded','true');
@@ -112,24 +136,55 @@
       const label=document.createElement('p');label.setAttribute('role','status');
       label.textContent='Loading global news…';box.replaceChildren(label);
       const now=Date.now();
-      const [news,briefs]=await Promise.all([read(false,now).catch(()=>null),read(true,now).catch(()=>null)]);
-      if(seq!==request||!box.isConnected)return;
-      const rows=top(merge(news||[],briefs||[]),now);
-      label.textContent=rows.length?'Top global stories · Last 24 hours':'No public stories from the past 24 hours are available right now.';
-      if(!news||!briefs)label.textContent=rows.length?'Recent global stories · Some updates are unavailable':'The latest headlines could not be loaded. Please try again shortly.';
-      for(const item of rows){
+      const list=document.createElement('div');
+      const note=document.createElement('small');
+      note.textContent='From PTD Today’s public edition. This reader does not send or save your question.';
+      box.append(list,link('Open the news timeline ↗','/'),note);
+      const panels=new Map();
+      function story(item){
+        if(panels.has(item.share))return panels.get(item.share);
         const detail=document.createElement('details'), title=document.createElement('summary');
         title.textContent=item.title;
         const place=document.createElement('small');
         place.textContent=[item.place,item.category,'Event on '+new Date(item.event_date+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'})].filter(Boolean).join(' · ');
         const intro=document.createElement('p');intro.textContent=item.summary;
-        detail.append(title,place,intro,link('Read full brief ↗',item.share));box.append(detail);
+        detail.append(title,place,intro,link('Read full brief ↗',item.share));
+        panels.set(item.share,detail);
+        return detail;
       }
-      box.append(link('Open the news timeline ↗','/'));
-      const note=document.createElement('small');
-      note.textContent='From PTD Today’s public edition. No private question was submitted by this news view.';
-      box.append(note);
-      box.scrollIntoView?.({block:'nearest'});
+      // A slow or failed feed must not hold up the other. A later response
+      // cannot reopen a dismissed digest or replace a new question.
+      const feeds=[undefined,undefined];
+      let displayed=false;
+      function render(){
+        if(seq!==request||!box.isConnected)return;
+        const pending=feeds.includes(undefined), partial=feeds.includes(null);
+        const all=merge(feeds[0]||[],feeds[1]||[]);
+        let rows=top(all,now).slice(0,limit);
+        if(!rows.length&&pending)return;
+        if(rows.length){
+          label.textContent=rows.some(x=>day(time(x))===day(now))?
+            'Top global stories · Last 24 hours':'No new edition today yet. Showing the past 24 hours.';
+          if(!pending&&partial)label.textContent+=' Some updates are unavailable.';
+        }else if(all.length){
+          const latest=day(time(all[0]));
+          const date=new Date(time(all[0])).toLocaleDateString(undefined,{month:'long',day:'numeric',year:'numeric'});
+          label.textContent='No stories available from the last 24 hours. Latest available edition · '+date;
+          rows=diverse(all.filter(x=>day(time(x))===latest)).slice(0,limit);
+        }else{
+          label.textContent='The latest headlines could not be loaded. Try again or open the timeline below.';
+        }
+        const focused=document.activeElement;
+        const restoreFocus=list.contains(focused);
+        list.replaceChildren(...rows.map(story));
+        if(restoreFocus&&focused.isConnected)focused.focus({preventScroll:true});
+        if(!displayed)box.scrollIntoView?.({block:'nearest'});
+        displayed=true;
+      }
+      await Promise.all([false,true].map(async (brief,i)=>{
+        feeds[i]=await read(brief,now).catch(()=>null);
+        render();
+      }));
     }
     shortcut.onclick=()=>box.hidden?void show():reset();
     const original=button.textContent;
@@ -149,9 +204,10 @@
     // A more specific question still uses the existing authenticated private workflow.
     button.addEventListener('click',event=>{
       if(button.disabled)return;
-      if(!globalRequest(input.value)){reset();return;}
+      const limit=digestSize(input.value);
+      if(!limit){reset();return;}
       event.preventDefault();event.stopImmediatePropagation();status.hidden=true;
-      void show();
+      void show(limit);
     },true);
     sync();
     return {show,reset};

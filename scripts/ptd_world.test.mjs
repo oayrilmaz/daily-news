@@ -57,3 +57,111 @@ test('Only fixed public URLs are requested and a modified special edition fails 
   body=raw.replace(rows[0].title,'Unreviewed');
   await assert.rejects(W.read(true,now),/Unexpected briefing/);
 });
+
+test('General global digest wording routes locally while qualified requests remain private',()=>{
+  for(const q of [
+    "provide today's global developments", "Provide today’s global developments.",
+    "Could you provide me with today's global developments, please?",
+    "Please summarize today's world news", "List today's key developments around the globe",
+    "Tell me what’s going on worldwide", "What are today's top 10 global headlines?",
+    'Show the top five international stories', 'Give me a world update',
+    "What’s new in the world today?", 'Global developments in the last 24 hours',
+    'PROVIDE   TODAY’S\nGLOBAL DEVELOPMENTS!', 'Please share today’s global developments'
+  ]) assert.equal(W.globalRequest(q),true,q);
+  for(const q of [
+    "Provide today's global developments in Turkey", "Today's global news about energy",
+    'US news today', "What are today's world news stories on me?",
+    'What are the latest global developments for my company?', 'World headlines yesterday',
+    'Give me global news for December 10', 'Top 2024 world news', "What's the time in the world?",
+    'Show my saved world news', 'AI news today', 'What is global warming?',
+    'Update me now', 'Provide a private update', 'Top stories from 2013', 'Today', 'world', '', null
+  ]) assert.equal(W.globalRequest(q),false,String(q));
+});
+
+// Exercise the real capture handler. A positive text match alone does not prove
+// the private submit handler was stopped or that the public cards appeared.
+function askFixture(t,question,publicFeed) {
+  class Element {
+    constructor(tag){this.tag=tag;this.children=[];this.isConnected=true;this.handlers={};this.textContent='';}
+    append(...children){this.children.push(...children);}
+    replaceChildren(...children){this.children=children;}
+    contains(){return false;}
+    setAttribute(){}
+    removeAttribute(){}
+    addEventListener(name,handler,capture){this.handlers[name]={handler,capture};}
+  }
+  const input=new Element('textarea'),button=new Element('button'),status=new Element('div');
+  button.textContent='Explore & save privately';
+  const privacy=new Element('p');privacy.textContent='Private';
+  status.parentElement={querySelector:()=>privacy};
+  let box,shortcut;
+  status.before=node=>{shortcut=node;};status.after=node=>{box=node;};
+  const original=globalThis.document;
+  globalThis.document={createElement:tag=>new Element(tag),activeElement:null};
+  t.after(()=>{if(original===undefined)delete globalThis.document;else globalThis.document=original;});
+  const urls=[];
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    urls.push([url,options.method,options.body,options.credentials,options.referrerPolicy]);
+    return publicFeed(url);
+  });
+  input.value=question;
+  const view=W.attach({input,button,status});
+  return {input,button,privacy,status,box,shortcut,view,urls,
+    send(){
+      let prevented=false,stopped=false;
+      const {handler,capture}=button.handlers.click;
+      assert.equal(capture,true);
+      handler({preventDefault(){prevented=true;},stopImmediatePropagation(){stopped=true;}});
+      return {prevented,stopped};
+    },
+    edit(value){input.value=value;input.handlers.input.handler();},
+    cards(){return box.children[1]?.children||[];}
+  };
+}
+const publicBriefs=()=>new Response(readFileSync(root+'/data/ptd-world-briefs.json','utf8'));
+async function eventually(check){
+  for(let i=0;i<150;i++){
+    if(check())return;
+    await new Promise(r=>setTimeout(r,5));
+  }
+  assert.fail('The public news reader did not finish');
+}
+test('The exact request stops private submission, reads two fixed feeds and survives a stalled feed',async t=>{
+  const question="provide today's global developments";
+  t.mock.method(Date,'now',()=>now);
+  let finish;
+  const delayed=new Promise(r=>{finish=r;});
+  const f=askFixture(t,question,url=>url.includes('world-briefs')?publicBriefs():delayed);
+  assert.equal(f.button.textContent,'Show global news');
+  assert.match(f.privacy.textContent,/does not send or save/);
+  assert.deepEqual(f.send(),{prevented:true,stopped:true});
+  await eventually(()=>f.cards().length===10);
+  assert.deepEqual(f.urls,['/data/ptd-ai-news.json','/data/ptd-world-briefs.json'].map(url=>[url,undefined,undefined,'omit','no-referrer']));
+  assert.equal(f.input.value,question);
+  assert.equal(f.cards()[0].children[0].textContent,rows[0].title);
+  f.edit("Provide today's global developments in Ghana");
+  assert.equal(f.button.textContent,'Explore & save privately');
+  assert.equal(f.privacy.textContent,'Private');
+  assert.deepEqual(f.send(),{prevented:false,stopped:false});
+  finish(new Response('unavailable',{status:503}));
+  await new Promise(r=>setImmediate(r));
+  assert.equal(f.box.hidden,true);
+  assert.equal(f.cards().length,0);
+});
+test('Top counts, lost feeds and dated fallback never submit the private question',async t=>{
+  let clock=now,offline=false;
+  t.mock.method(Date,'now',()=>clock);
+  const f=askFixture(t,'Top 3 world headlines',url=>!offline&&url.includes('world-briefs')?publicBriefs():new Response('unavailable',{status:503}));
+  assert.deepEqual(f.send(),{prevented:true,stopped:true});
+  await eventually(()=>f.cards().length===3);
+  assert.match(f.box.children[0].textContent,/unavailable/);
+  clock+=2*86400000;
+  await f.view.show();
+  assert.match(f.box.children[0].textContent,/Latest available edition.*2026/);
+  assert.equal(f.cards().length,10);
+  offline=true;await f.view.show();
+  assert.equal(f.cards().length,0);
+  assert.match(f.box.children[0].textContent,/could not be loaded/);
+  assert.equal(f.box.children[2].href,'/');
+  assert.ok(f.urls.every(([u,m,b])=>u.startsWith('/data/')&&!m&&!b));
+});

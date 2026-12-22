@@ -3901,7 +3901,7 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
 (()=>{const q=new URLSearchParams(location.search);if(["invite","notice","moment","inbox","public_moment","ask","from"].some(k=>q.has(k)))document.documentElement.dataset.ptdAccountShell="deep";})();</script>
 <script defer src="/assets/ptd-history.js?v=1"></script>
 <script defer src="/assets/ptd-catalog.js?v=5"></script>
-<script defer src="/assets/ptd-world.js?v=1"></script>
+<script defer src="/assets/ptd-world.js?v=2"></script>
 <link rel="stylesheet" href="/assets/ptd-world.css?v=1">
 </head>
 <body>
@@ -5179,11 +5179,11 @@ html.cosmos-v956-feature-popup #app > #sheet.business-modal #bizMomentText:focus
         try{renderJourney();}catch(e){console.warn('COSMOS Metro refresh:',e);}
         Promise.resolve().then(()=>refreshConnections()).catch(()=>{});
       }catch(e){
-        const timeout=e?.name==='AbortError';
+        const timeout=e?.name==='AbortError'||e?.status===504;
         if(askStatus.isConnected){
           askStatus.style.color='#803221';
           askStatus.textContent=timeout?
-            'The exploration is taking too long. Your question is still here. The request may have saved a moment: check My timeline before submitting it again.':
+            'The private request timed out. Your question is still here. Check My timeline before retrying in case it was saved.':
             'The exploration did not finish: '+String(e?.message||'Unknown error')+'\nYour question is preserved. If this happened after a long wait, check My timeline before trying again.';
         }
         toastMsg(timeout?'The exploration timed out. Check your Metro before retrying.':(e?.message||'Unable to explore.'),6000);
