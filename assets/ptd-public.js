@@ -16,6 +16,7 @@ function shareDialog(title=shareTitle(),url=permalink()){
  function action(label,fn,primary=false){const b=el('button','ptd-btn'+(primary?' primary':''),label);b.type='button';b.onclick=fn;buttons.append(b);}
  function link(label,address){const a=el('a','ptd-btn',label);a.href=address;a.target='_blank';a.rel='noopener noreferrer';buttons.append(a);}
  async function copy(){try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(dest.href);}else{input.select();if(!document.execCommand('copy'))throw Error();}status.textContent='Link copied.';void window.PTDHistory?.record('share',dest.pathname,title);return true;}catch{input.focus();input.select();status.textContent='Select and copy the link above.';return false;}}
+ window.PTDMoments?.addShare(buttons,dest.href);
  action('Copy link',copy,true);
  if(navigator.share)action('Share with…',async()=>{try{await navigator.share({title,url:dest.href});void window.PTDHistory?.record('share',dest.pathname,title);}catch(e){if(e.name!=='AbortError')status.textContent='Device sharing unavailable. Use Copy link.';}});
  const mail=el('a','ptd-btn','Email');mail.href='mailto:?subject='+encodeURIComponent(title)+'&body='+encodeURIComponent(dest.href);buttons.append(mail);

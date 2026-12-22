@@ -94,7 +94,7 @@ test('new and previous editions retain their publication times and survive an un
   invalid='';
   assert.deepEqual(await W.read(true,at),todayRows);
   for(const file of ['index.html','cosmos-next.html'])
-    assert.match(readFileSync(root+file,'utf8'),/ptd-world\.js\?v=4/);
+    assert.match(readFileSync(root+file,'utf8'),/ptd-world\.js\?v=5/);
 });
 
 test('Digest prompts stay local, named places, other dates and private questions stay with Ask',()=>{
