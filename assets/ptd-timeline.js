@@ -3,7 +3,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const {el}=window.PTDPublic;
-const {byCode,regions,countries,subjects,normalize}=window.PTDCatalog;
+const {byCode,regions,countries,subjects,normalize,countryGroup,countryEdition,countryCounts}=window.PTDCatalog;
 const str=v=>typeof v==='string'?v.trim():'';
 function dayOf(date){
   const d=new Date(date);
@@ -142,7 +142,18 @@ const editions = (()=>{
   return {read,open,byRef,labels};
 })();
 let pastRows=[],pastFailed=false,navDays=[];
-const requestedStory=new URLSearchParams(location.search).get('story');
+const params=new URLSearchParams(location.search);
+const requestedStory=params.get('story');
+const requestedCountry=str(params.get('country')).toUpperCase();
+if(!requestedStory&&byCode.has(requestedCountry))filters.country=requestedCountry;
+// Share the public country choice only. Never put a search or personal activity in the address.
+function countryAddress(){
+  if(lane!=='news'||storyPending)return;
+  const url=new URL(location.href);
+  if(filters.country)url.searchParams.set('country',filters.country);
+  else url.searchParams.delete('country');
+  if(url.href!==location.href)try{history.replaceState(history.state,'',url);}catch{}
+}
 let storyPending=/^[a-f0-9]{24}$/.test(requestedStory||'')?requestedStory:'';
 function visitStory(){
   if(!storyPending||lane!=='news'||!pastRows.length||openPanel)return;
@@ -177,7 +188,7 @@ function chooseEdition(day){
   if(!day)return;
   forgetStory();
   const narrowed=filters.query||filters.region||filters.country||filters.subject;
-  filters.day=day===today&&!narrowed?'':day;
+  filters.day=day===today&&(!narrowed||filters.country)?'':day;
   limit=60;
   render();
 }
@@ -214,17 +225,43 @@ function displayChoices(){
       filters[key]=value;
       // One region change always starts at all its countries.
       if(key==='region')filters.country='';
-      if(key==='country'&&value&&!filters.region)filters.region=byCode.get(value).regions[0];
+      // Only an explicitly selected region should limit the next country choice.
+      if(lane==='news'&&(key==='region'||key==='country'))forgetStory();
       $('picker').close();limit=60;render();
     };
     choices.append(b);
   }
-  add('',unselected[key],found.length);
+  const countryMenu=key==='country'&&lane==='news';
+  const choiceDay=filters.day||today;
+  add('',unselected[key],countryMenu?found.filter(x=>x.day===choiceDay).length+
+    (choiceDay===today?' today':' on this date'):found.length);
   if(key==='country'){
     const options=countries.filter(c=>(!filters.region||c.regions.includes(filters.region))&&
       (!search||normalize([c.name,c.code,c.code==='TR'?'Turkey':c.code==='US'?'USA America':c.code==='GB'?'UK Britain':''].join(' ')).includes(search)));
-    // Show countries with stories first, while keeping the entire region searchable.
-    for(const c of options.filter(c=>counts.has(c.code)))add(c.code,c.name,counts.get(c.code));
+    const covered=options.filter(c=>counts.has(c.code));
+    if(lane==='news'){
+      const period=choiceDay===today?'Today':nice(choiceDay);
+      const onDate=countryCounts(found,choiceDay);
+      const sets=[
+        [period+' · Country focus',c=>onDate.get(c.code)?.focus],
+        [period+' · International coverage',c=>onDate.get(c.code)?.international],
+        [period+' · Archive',c=>onDate.get(c.code)?.archive],
+        ['Earlier coverage',c=>counts.get(c.code)]
+      ];
+      const shown=new Set();
+      for(const [heading,n] of sets){
+        const group=covered.filter(c=>!shown.has(c.code)&&n(c));
+        if(!group.length)continue;
+        choices.append(el('p','',heading));
+        for(const c of group){
+          shown.add(c.code);
+          const count=onDate.get(c.code);
+          const label=count?[count.focus&&count.focus+' national',count.international&&count.international+' international',
+            count.archive&&count.archive+' archived'].filter(Boolean).join(' · '):n(c)+' earlier';
+          add(c.code,c.name,label);
+        }
+      }
+    }else for(const c of covered)add(c.code,c.name,counts.get(c.code));
     const other=options.filter(c=>!counts.has(c.code));
     if(other.length)choices.append(el('p','','No matching stories in these countries'));
     for(const c of other)add(c.code,c.name,0);
@@ -253,7 +290,16 @@ function dateHeader(day){
     $('newerDay').disabled=!newer;
     $('olderDay').title=older?'Previous edition · '+nice(older):'No earlier edition';
     $('newerDay').title=newer?'Next edition · '+nice(newer):'No later edition';
-    if(!filters.day&&!filters.query&&!filters.region&&!filters.country&&!filters.subject&&day!==today){
+    if(filters.country){
+      const rows=active.filter(x=>x.day===day);
+      const detail=countryCounts(rows,day).get(filters.country);
+      const parts=detail?[detail.focus&&detail.focus+' national',detail.international&&detail.international+' international',
+        detail.archive&&detail.archive+' archived'].filter(Boolean):[];
+      if(!detail?.focus&&detail?.international&&!detail.archive)parts.unshift('No national brief');
+      if(!rows.length)parts.push('No matching news');
+      if(worldFailed||briefFailed)parts.push('Some updates unavailable');
+      $('filterStatus').textContent=[byCode.get(filters.country).name,...parts].join(' · ');
+    }else if(!filters.day&&!filters.query&&!filters.region&&!filters.subject&&day!==today){
       $('filterStatus').textContent='Earlier edition · '+active.filter(x=>x.day===day).length+' entries';
     }else if(day===today&&topSummary!==null)$('filterStatus').textContent=topSummary;
   }else{
@@ -331,8 +377,8 @@ function setLane(value){if((value==='mine' && !H?.available()) || !['news','vide
 function reset(){
   filters={...defaults};limit=60;render();if(lane==='mine')void loadHistory();
 }
-// A fresh visit always starts at Global. Only a return from the story just
-// opened in this tab should restore the reader's filters and scroll position.
+// A plain visit starts at Global. An explicit country link takes priority
+// over an unrelated saved view.
 const returnKey='ptd-timeline-return-v4';
 $('rail').addEventListener('click',event=>{
   const a=event.target.closest('a.ptd-headline');
@@ -350,6 +396,7 @@ function restore(){
     if(!saved&&last&&last.story===document.referrer&&Date.now()-last.at<3600000)saved=last;
   }catch{}
   if(!saved||saved.lane!=='news'||!saved.filters)return 0;
+  if(byCode.has(requestedCountry)&&requestedCountry!==saved.filters.country)return 0;
   const f=saved.filters;
   if((f.region&&!regions.includes(f.region))||(f.country&&!byCode.has(f.country))||
     (f.subject&&!subjects.includes(f.subject))||(f.day&&!/^\d{4}-\d{2}-\d{2}$/.test(f.day)))return 0;
@@ -361,7 +408,12 @@ function render(keep=false){
   selectorLabels();showHistoryTools();
   if(!ready)return;closeReader();
   active=all.filter(x=>match(x));
+  const local=lane==='news'&&filters.country?byCode.get(filters.country):null;
+  if(local)active=countryEdition(active,local.code);
+  countryAddress();
   const rail=$('rail');rail.replaceChildren();groups.clear();
+  rail.setAttribute('aria-label',local?local.name+' news timeline':
+    lane==='news'?'Global news timeline':lane==='videos'?'Videos':'My timeline');
   const isFiltered=Object.values(filters).some(Boolean);
   const front=lane==='news'&&!isFiltered;
   const current=front?active.filter(x=>x.day===today&&!x.item.archived):[];
@@ -372,7 +424,7 @@ function render(keep=false){
     active=[...top,...active.filter(x=>x.day!==today||x.item.archived)];
   }
   dates=[...new Set(active.map(x=>x.day))];
-  const showToday=!isFiltered&&dates[0]!==today;
+  const showToday=(!isFiltered||(local&&!filters.day))&&dates[0]!==today;
   if(lane==='news'&&pastFailed){
     const warning=el('div','ptd-empty ptd-empty-today','Earlier editions could not load. ');
     warning.append(button('Retry',()=>refresh(),'ptd-plain'));
@@ -384,11 +436,22 @@ function render(keep=false){
     if(day!==today&&!(lane==='news'&&filters.day))s.append(el('h2','ptd-day-label',nice(day)));
     groups.set(day,s);rail.append(s);return s;
   }
-  if(showToday)section(today).append(el('p','ptd-empty ptd-empty-today',
+  if(showToday&&local){
+    const box=el('div','ptd-empty ptd-empty-today',worldFailed||briefFailed?'Some updates could not load.':
+      'No matching news for '+local.name+' today.');
+    if(active.length)box.append(button('Latest coverage · '+nice(active[0].day),()=>chooseEdition(active[0].day),'ptd-plain'));
+    else box.append(button('All news',reset,'ptd-plain'));
+    section(today).append(box);
+  }else if(showToday)section(today).append(el('p','ptd-empty ptd-empty-today',
     lane==='mine'?(historyBusy?'Loading your private history…':active.length?'No activity today. Earlier activity appears below.':'Your private activity will appear here.'):(lane==='videos'?videoFailed&&!active.length?'Video verification unavailable.':active.length?'No new videos today. Earlier videos appear below.':'Eligible videos will appear after verification.':worldFailed&&!active.length?'Unable to load the news. Please try again shortly.':active.length?'No new briefs today. Earlier editions appear below.':'The next edition will appear here after review.')));
-  let position=0;
+  let position=0,lastKind='';
   for(const x of active.slice(0,limit)){
-    if(!groups.has(x.day)){section(x.day);position=0;}
+    if(!groups.has(x.day)){section(x.day);position=0;lastKind='';}
+    if(local&&countryGroup(x)!==lastKind){
+      lastKind=countryGroup(x);
+      const heading={focus:'Country focus · '+local.name,international:'International coverage',archive:'From the archive'}[lastKind];
+      if(lastKind!=='archive'||position)groups.get(x.day).append(el('h3','ptd-day-label',heading));
+    }
     groups.get(x.day).append(makeHeadline(x,position++));
   }
   if(!dates.length){
@@ -404,7 +467,11 @@ function render(keep=false){
   }
   const reach=new Set(current.map(x=>x.regions[0]).filter(Boolean)).size;
   const savedToday=front?active.filter(x=>x.day===today&&x.item.archived).length:0;
-  const summary=front&&current.length ? 'Top stories · '+current.length+' today'+(reach>1?' · '+reach+' regions':'')+(savedToday?' · '+savedToday+' archived':'') : '';
+  const briefs=current.filter(x=>W.isBrief(x.item)).length;
+  const auto=current.length-briefs;
+  const summary=front&&current.length ? [current.length+' today',!worldFailed&&auto+' AI News',
+    briefs&&briefs+(briefs===1?' World Brief':' World Briefs'),reach>1&&reach+' regions',
+    savedToday&&savedToday+' archived'].filter(Boolean).join(' · ') : '';
   const status=[summary,filters.query,lane!=='news'&&filters.day?nice(filters.day):'',
     isFiltered?active.length+(active.length===1?' entry':' entries'):'',
     lane==='news'&&worldFailed&&active.length?'Live updates unavailable':'',lane==='news'&&briefFailed&&active.length?'Briefing unavailable':'',
@@ -438,8 +505,13 @@ document.querySelectorAll('.ptd-dialog').forEach(d=>{
   d.querySelector('[data-close]').onclick=()=>d.close();
   d.addEventListener('click',e=>{if(e.target===d)d.close();});
 });
-$('goToday').onclick=()=>{$('oneTouchMenu').close();forgetStory();if(lane==='news'){reset();return;}filters.day='';limit=60;render();};
-$('shareHome').onclick=()=>{$('oneTouchMenu').close();window.PTDPublic.share('PTD Today — AI-powered global news and intelligence','https://ptdtoday.com/');};
+$('goToday').onclick=()=>{$('oneTouchMenu').close();forgetStory();if(lane==='news'){if(filters.country)chooseEdition(today);else reset();return;}filters.day='';limit=60;render();};
+$('shareHome').onclick=()=>{
+  $('oneTouchMenu').close();
+  const c=lane==='news'&&byCode.get(filters.country);
+  if(c)window.PTDPublic.share('PTD Today · '+c.name,'https://ptdtoday.com/?country='+c.code);
+  else window.PTDPublic.share('PTD Today — AI-powered global news and intelligence','https://ptdtoday.com/');
+};
 
 document.querySelectorAll('[data-lane]').forEach(b=>b.onclick=()=>setLane(b.dataset.lane));
 $('goHistory').onclick=()=>{$('oneTouchMenu').close();setLane('mine');};

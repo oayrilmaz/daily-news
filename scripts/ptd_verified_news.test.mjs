@@ -283,7 +283,7 @@ test('replay of the screenshot counts with no new page proof is still rejected, 
   assert.equal(readFileSync(f,'utf8'),previous);assert(!existsSync(join(r,'ai-news')));
 });
 
-import {generate as publish, sectionsFor, productionRequests} from './ptd_verified_news.mjs';
+import {generate as publish, sectionsFor, sectionPlan, selectEdition, productionRequests} from './ptd_verified_news.mjs';
 
 // These exercise the live entry point with no network. The Python fixture
 // drives the real parser, robot policies, matching and publisher reader.
@@ -314,6 +314,49 @@ test('all rotations and recovery use approved hosts, one section per publisher',
       assert(!u.username&&!u.port&&!u.search&&!u.hash);
     }
   }
+});
+
+test('daily national discovery shares the world budget, rotates on retry and is never evidence', async t=>{
+  const codes=new Set(),targets=new Set();
+  for(let slot=0;slot<3;slot++){
+    const at=Date.UTC(2026,11,22,8*slot);
+    const {sections,national}=sectionPlan(at);
+    assert(sections.includes('https://www.aljazeera.com/news/'));
+    assert(sections.includes('https://www.reuters.com/world/'));
+    assert.notDeepEqual(national,sectionPlan(at,true).national);
+    for(const [url,code] of Object.entries(national)){
+      assert(sections.includes(url));
+      assert(globalThis.PTDCatalog.byCode.has(code));
+      codes.add(code);targets.add(url);
+    }
+    const dir=root(t);
+    let calls=0;
+    await assert.rejects(publish(dir,at,()=>{calls++},req=>{
+      assert.deepEqual(req.national,national);
+      assert(req.domains.length<=64);
+      for(const section of sections){
+        const host=new URL(section).hostname;
+        assert(req.domains.some(domain=>host===domain||host==='www.'+domain));
+      }
+      return {sites:[],checked:0,pages:[],pairs:[]};
+    }),/No usable pair/);
+    assert.equal(calls,0);
+  }
+  assert.equal(codes.size,27);
+  assert.equal(targets.size,40);
+  assert(DOMAINS.length<=100);
+  assert(['US','TR','AU','KE','BD','BR','NG'].every(code=>codes.has(code)));
+});
+test('country selection preserves the global lead and two distinct approved domestic developments when oversubscribed',()=>{
+  const world=Array.from({length:9},(_,i)=>({id:i,countries:['IT','UA'],category:'World affairs'}));
+  const local=(code,category='Energy & power')=>({countries:[code],category});
+  const tr=local('TR'),ke=local('KE','Health'),sport=local('PT','Sports');
+  const all=[...world,sport,tr,local('TR'),ke];
+  assert.deepEqual(selectEdition(all,8),[...world.slice(0,6),tr,ke]);
+  assert.deepEqual(selectEdition(all,1),[world[0]]);
+  assert.deepEqual(selectEdition(world,8),world.slice(0,8));
+  assert.deepEqual(selectEdition([ke],8),[ke]);
+  assert.equal(all.length,13);
 });
 
 test('run 6 status replay: two unsafe URLs and four restricted pages cost zero calls and preserve prior news',async t=>{

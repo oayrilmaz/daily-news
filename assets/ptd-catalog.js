@@ -22,5 +22,33 @@
   const byCode = new Map(countries.map(c=>[c.code,c]));
   const normalize = value=>String(value||'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
   const subjects=["Sports","Politics","World affairs","Business & economy","Technology","Energy & power","Health","Science & space","Climate & environment","Arts & entertainment","Education","Society & law","Travel & lifestyle","Transport","Other news"];
-  globalThis.PTDCatalog={regions,countries,subjects,byCode,normalize};
+  // Use the published country tags only. Never infer domestic coverage
+  // from an international story's first code, a dateline or archive metadata.
+  const countryGroup = row => row.item.archived ? 'archive' :
+    row.countries.length===1 ? 'focus' : 'international';
+  const countryPriority = row => {
+    const group=countryGroup(row);
+    if(group==='archive')return 3;
+    if(group==='international')return 2;
+    return ['Sports','Arts & entertainment','Travel & lifestyle'].includes(row.item.category)?1:0;
+  };
+  function countryEdition(rows,code){
+    if(!byCode.has(code))return [];
+    return rows.filter(row=>row.countries.includes(code)).sort((a,b)=>
+      b.day.localeCompare(a.day)||countryPriority(a)-countryPriority(b)||b.timestamp-a.timestamp);
+  }
+  function countryCounts(rows,day){
+    const counts=new Map();
+    for(const row of rows){
+      if(row.day!==day)continue;
+      for(const code of new Set(row.countries)){
+        if(!byCode.has(code))continue;
+        const n=counts.get(code)||{focus:0,international:0,archive:0};
+        n[countryGroup(row)]++;
+        counts.set(code,n);
+      }
+    }
+    return counts;
+  }
+  globalThis.PTDCatalog={regions,countries,subjects,byCode,normalize,countryGroup,countryEdition,countryCounts};
 })();

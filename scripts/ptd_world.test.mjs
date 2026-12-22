@@ -28,6 +28,33 @@ test('Desk articles have separate labels, event dates, links and no automated ap
     assert.throws(()=>page({...row,title:'unreviewed edit'}));
   }
 });
+test('country views keep original publication days and separate domestic, international and archived entries',()=>{
+  const {countries,countryEdition,countryGroup,countryCounts}=globalThis.PTDCatalog;
+  const map=item=>({item,countries:item.countries,day:item.as_of.slice(0,10),timestamp:W.time(item)});
+  const today='2026-12-22',list=allRows.map(map);
+  const previous=list.map(row=>row.item.id);
+  const us=countryEdition(list,'US');
+  assert.deepEqual(us.filter(row=>row.day===today).map(countryGroup),['focus','focus','international','international']);
+  assert.equal(us[0].item.category,'Science & space');
+  assert.equal(us[1].item.category,'Sports');
+  assert.equal(us[4].day,'2026-12-21');
+  assert.deepEqual(countryCounts(list,today).get('US'),{focus:2,international:2,archive:0});
+  assert.deepEqual(countryCounts(list,today).get('BE'),{focus:0,international:2,archive:0});
+  assert.equal(countryCounts(list,today).has('IN'),false);
+  assert.deepEqual(countryEdition(list,'IN').map(x=>x.day),['2026-12-21']);
+  assert.equal(countryEdition(list,'ZZ').length,0);
+  assert.equal(countries.length,250);
+  for(const {code} of countries){
+    const result=countryEdition(list,code);
+    assert.equal(result.length,list.filter(x=>x.countries.includes(code)).length);
+    assert(result.every((x,i)=>i===0||x.day<=result[i-1].day));
+  }
+  assert.deepEqual(list.map(row=>row.item.id),previous);
+  const old={...us[0],item:{archived:true}};
+  assert.equal(countryGroup(old),'archive');
+  assert.deepEqual(countryEdition([old,us[2],us[0]],'US'),[us[0],us[2],old]);
+  assert.deepEqual(countryCounts([old],today).get('US'),{focus:0,international:0,archive:1});
+});
 test('First ten results represent all seven regions and roll off after a day',()=>{
   assert.equal(W.top(rows,now).length,10);
   assert.equal(regions(W.top(rows,now)).size,7);
