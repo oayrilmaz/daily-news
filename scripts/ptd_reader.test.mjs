@@ -90,7 +90,7 @@ function browserCheck(width,article){
   const activity=[],errors=[];
   window.addEventListener('error',e=>errors.push(e.message));
   const original=window.fetch;
-  let liked=false,comments=[],down=false;
+  let liked=false,comments=[],down=false,verify=false;
   window.fetch=async(url,options={})=>{
     const u=new URL(url,location.href);
     if(u.origin===location.origin)return original(url,options);
@@ -100,6 +100,7 @@ function browserCheck(width,article){
       activity.push(options.method);return Response.json({views:1});
     }
     if(u.pathname==='/v1/article'){
+      if(!verify&&options.headers.Authorization)return Response.json({error:'Account verification unavailable.'},{status:503});
       if(down)return Response.json({error:'Unavailable'},{status:503});
       const data=JSON.parse(options.body||'{}');
       if(data.action==='like')liked=data.liked;
@@ -125,6 +126,8 @@ function browserCheck(width,article){
     await until(()=>first()&&!first().disabled,'public actions');
     check(document.documentElement.scrollWidth<=innerWidth,'horizontal overflow in story');
     check($('.ptd-investigate').href.endsWith('brief-'+article.id),'story link');
+    const correction=$('.ptd-article-help a:last-child');
+    check(new URL(correction.href).searchParams.get('item')===article.share,'correction link');
     const buttons=document.querySelectorAll('.ptd-action-row button');
     buttons[2].click();
     check($('#ptdShareDialog input').value==='https://ptdtoday.com'+article.share,'public share link');
@@ -133,6 +136,10 @@ function browserCheck(width,article){
     check(!$('.ptd-discussion a').hidden&&$('.ptd-discussion form').hidden,'guest sign-in');
     localStorage.setItem('cosmos_life_token_v1','offline-test');
     window.dispatchEvent(new Event('ptd-account-changed'));
+    await until(()=>$('.ptd-action-status').textContent.includes('Showing public comments only'),'public fallback');
+    check($('.ptd-discussion form').hidden&&!$('.ptd-discussion a').hidden,'no member information while offline');
+    verify=true;
+    $('.ptd-action-status + button').click();
     await until(()=>!$('.ptd-discussion form').hidden,'signed-in composer');
     first().click();await until(()=>liked&&first().getAttribute('aria-pressed')==='true','like');
     first().click();await until(()=>!liked&&first().getAttribute('aria-pressed')==='false','unlike');

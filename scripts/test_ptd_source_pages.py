@@ -363,6 +363,32 @@ class DiscoveryTests(unittest.TestCase):
                 'Ferry serves Kerch railway passengers']
         self.assertEqual(d.spread_events([(0,1),(0,2),(3,4)],labels),[(0,1),(3,4),(0,2)])
 
+    def test_names_alone_rank_below_a_shared_development(self):
+        labels = ["Paris Lyon Marseille mayors meet over drought",
+                  "Paris Lyon Marseille discuss hospitals and budgets",
+                  "Lyon launches tramway extension downtown",
+                  "Lyon residents welcome tramway extension"]
+        ranked = d.overlaps(labels)
+        self.assertIn((0, 1), ranked)
+        self.assertLess(ranked.index((2, 3)), ranked.index((0, 1)))
+
+    def test_unpaired_reports_can_get_a_second_outlet_without_new_reads(self):
+        leads = ["Lyon approves library plans",
+                 "Paris Lyon Marseille discuss a border dispute",
+                 "Lyon voters back library expansion",
+                 "Lyon approves library plans"]
+        page = {"section": "one", "heading": leads[0],
+                "lines": ["Voters in Lyon approved a library expansion downtown on Monday."]}
+        pairs = [(5,6), (7,8), (9,10), (11,12), (0,1), (3,0), (2,0)]
+        order = d.follow_up_matches(pairs, leads, {0:page})
+        self.assertEqual(order[:4],pairs[:4])
+        self.assertEqual(order[4], (2,0))
+        self.assertCountEqual(order, pairs)
+        second = {"section":"two","heading":"Lyon backs library expansion",
+                  "lines":["Lyon residents supported library expansion downtown."]}
+        self.assertEqual(d.follow_up_matches(pairs, leads, {0:page,4:second}),pairs)
+        self.assertEqual(d.follow_up_matches(pairs, leads, {}),pairs)
+
     def test_national_priority_only_reorders_existing_distinct_matches(self):
         urls = ["https://example.org/" + str(i) for i in range(10)]
         class Site:

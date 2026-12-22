@@ -87,7 +87,7 @@ function expand(open,focus=false){
     else if(!signin.hidden)signin.focus({preventScroll:true});
   }
 }
-async function call(method='GET',data){
+async function call(method='GET',data,publicOnly=false){
   const t=token();
   if(!enabled)throw Error('Discussion unavailable.');
   const ready=await conf.ready();
@@ -95,12 +95,15 @@ async function call(method='GET',data){
   canComment=ready.comments===true;
   const r=await fetch(service+'/v1/article?path='+encodeURIComponent(path),{
     method,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error',
-    headers:{...(t?{Authorization:'Bearer '+t}:{}),...(data?{'Content-Type':'application/json'}:{})},
+    headers:{...(t&&!publicOnly?{Authorization:'Bearer '+t}:{}),...(data?{'Content-Type':'application/json'}:{})},
     ...(data?{body:JSON.stringify(data)}:{}),signal:AbortSignal.timeout(16000)
   });
   const x=await r.json().catch(()=>({}));
   if(t!==token())throw Error('Account changed. Refresh the discussion.');
-  if(!r.ok||!Array.isArray(x.comments))throw Error(x.error||'Discussion unavailable. Please try again.');
+  if(!r.ok||!Array.isArray(x.comments)){
+    const err=Error(x.error||'Discussion unavailable. Please try again.');
+    err.status=r.status;throw err;
+  }
   return x;
 }
 function action(label,fn){
@@ -134,8 +137,23 @@ async function refresh(){
   form.hidden=true;signin.hidden=true;list.replaceChildren();message('Loading discussion…');
   try{const x=await call();if(n===seq)render(x);}
   catch(e){if(n===seq){
-    notice.textContent=e.message;message('');retry.hidden=false;signin.hidden=false;
-    if(/sign in|account/i.test(e.message))expand(true);
+    // The verified service may still serve public counts when account lookup fails.
+    // Never resend a mutation, expose pending items or reuse data from an old account.
+    if(account&&[401,403,503].includes(e.status)){
+      try{
+        const x=await call('GET',undefined,true);
+        if(n!==seq)return;
+        if(x.signed_in===false&&x.comments.every(c=>c.status==='approved')){
+          render(x);
+          notice.textContent=e.message+' Showing public comments only.';
+          retry.hidden=false;return;
+        }
+      }catch{/* retain the original error */}
+    }
+    if(n===seq){
+      notice.textContent=e.message;message('');retry.hidden=false;signin.hidden=false;
+      if(/sign in|account/i.test(e.message))expand(true);
+    }
   }}finally{controls();}
 }
 async function mutate(data){
