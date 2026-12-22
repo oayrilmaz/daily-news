@@ -165,6 +165,7 @@
         place.textContent=[item.place,item.category,'Event on '+new Date(item.event_date+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'})].filter(Boolean).join(' · ');
         const intro=document.createElement('p');intro.textContent=item.summary;
         detail.append(title,place,intro,link('Read full brief ↗',item.share));
+        if(globalThis.PTDStory)detail.append(link('✧ Ask COSMOS about this story',globalThis.PTDStory.link(item)));
         panels.set(item.share,detail);
         return detail;
       }
