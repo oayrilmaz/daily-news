@@ -440,8 +440,12 @@ def discover(request):
                     pages[i] = page
     rows = list(pages.values())
     pairs = event_pairs(rows)
-    return {"pages": rows, "pairs": pairs, "checked": len(checked),
-            "sites": [{"section": p.section, "counts": dict(p.counts)} for p in sites]}
+    # Keep failed reads out of an immediate recovery too. Only the caller's
+    # in-memory discovery state uses these fingerprints, never the news feed.
+    attempted = [hashlib.sha256(leads[i][1].encode()).hexdigest() for i in sorted(checked)]
+    return {"pages": rows, "pairs": pairs, "checked": len(checked), "attempted_keys": attempted,
+            "sites": [{"section": p.section, "counts": dict(p.counts),
+                       "stopped": p.stopped or "leads" not in p.counts} for p in sites]}
 
 
 if __name__ == "__main__":

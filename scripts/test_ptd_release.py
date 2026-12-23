@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
-from ptd_slot import choose, UTC, dt
+from ptd_slot import choose, recovery_available, UTC, dt
 
 
 DESK_EDITIONS = {
@@ -183,6 +183,29 @@ def check_slots():
         pass
     else:
         raise AssertionError("Missing run failed open")
+    assert not choose([current,failed],200,now,available=lambda first: False)
+    assert choose([current,failed],200,now,available=lambda first: first==170)=='retry'
+    assert not choose([rerun],200,now,attempt=2,previous=previous,available=lambda first: False)
+    assert choose([rerun],200,now,attempt=2,previous=previous,available=lambda first: first==200)=='retry'
+    step={'name':'Research real events and independently review source evidence','conclusion':'failure'}
+    job={'id':333,'run_id':170,'run_attempt':1,'status':'completed','steps':[step]}
+    def get(path):
+        assert path=='/runs/170/attempts/1/jobs'
+        return {'total_count':1,'jobs':[job]}
+    stamp=b'2026-12-23T11:35:57.2782801Z '
+    token=b'PTD scheduled recovery unused v1'
+    def log(job_id):
+        assert job_id==333
+        return stamp+token+b'\r\n'
+    assert recovery_available(170,get,log)
+    for invalid in (b'',token,stamp+b'# '+token,stamp+token+b' extra',stamp+b'not authorized'):
+        assert not recovery_available(170,get,lambda _:invalid)
+    step['conclusion']='skipped'
+    assert recovery_available(170,get,None)
+    step['conclusion']='success'
+    assert not recovery_available(170,get,None)
+    job['steps']=[]
+    assert not recovery_available(170,get,None)
     print('Scheduled window checks passed.')
 
 
