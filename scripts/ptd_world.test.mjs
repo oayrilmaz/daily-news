@@ -11,6 +11,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 const allRows=readBriefing(root);
 const rows=allRows.filter(x=>x.edition==='ptd_world_20261221');
 const todayRows=allRows.filter(x=>x.edition==='ptd_world_20261222');
+const dec23=allRows.filter(x=>x.edition==='ptd_world_20261223');
 const W=globalThis.PTDWorld;
 const now=Date.parse('2026-12-21T19:55:00Z');
 const regions=lst=>new Set(lst.map(x=>globalThis.PTDCatalog.byCode.get(x.countries[0]).regions[0]));
@@ -19,7 +20,9 @@ test('Desk articles have separate labels, event dates, links and no automated ap
   assert.equal(regions(rows).size,7);
   assert.equal(todayRows.length,12);
   assert.equal(regions(todayRows).size,7);
-  assert.equal(new Set(allRows.map(x=>x.share)).size,24);
+  assert.equal(dec23.length,12);
+  assert.equal(new Set(dec23.flatMap(row=>row.paragraphs.map(p=>p.text))).size,24);
+  assert.equal(new Set(allRows.map(x=>x.share)).size,36);
   for(const row of allRows){
     assert.equal(readFileSync(root+row.share,'utf8').replace(/\r\n/g,'\n'),page(row));
     assert.equal(row.evidence,undefined);
@@ -32,7 +35,7 @@ test('Desk articles have separate labels, event dates, links and no automated ap
 test('country views keep original publication days and separate domestic, international and archived entries',()=>{
   const {countries,countryEdition,countryGroup,countryCounts}=globalThis.PTDCatalog;
   const map=item=>({item,countries:item.countries,day:item.as_of.slice(0,10),timestamp:W.time(item)});
-  const today='2026-12-22',list=allRows.map(map);
+  const today='2026-12-22',list=[...todayRows,...rows].map(map);
   const previous=list.map(row=>row.item.id);
   const us=countryEdition(list,'US');
   assert.deepEqual(us.filter(row=>row.day===today).map(countryGroup),['focus','focus','international','international']);
@@ -94,7 +97,22 @@ test('new and previous editions retain their publication times and survive an un
   invalid='';
   assert.deepEqual(await W.read(true,at),todayRows);
   for(const file of ['index.html','cosmos-next.html'])
-    assert.match(readFileSync(root+file,'utf8'),/ptd-world\.js\?v=5/);
+    assert.match(readFileSync(root+file,'utf8'),/ptd-world\.js\?v=6/);
+});
+
+test('December 23 briefing keeps the reviewed articles and both older editions accessible',async t=>{
+  const at=Date.parse(dec23[0].as_of)+60000;
+  const news=JSON.parse(readFileSync(root+'/data/ptd-ai-news.json','utf8')).items.filter(n=>W.time(n)<=at);
+  t.mock.method(globalThis,'fetch',async path=>new Response(readFileSync(root+path,'utf8')));
+  const briefs=await W.read(true,at);
+  assert.deepEqual(briefs,[...dec23,...todayRows,...rows]);
+  const mix=W.merge(news,briefs);
+  assert.ok(news.every(n=>mix.includes(n)));
+  assert.ok(dec23.every(n=>mix.some(article=>n.share===article.share)));
+  const counts=Object.fromEntries(['2026-12-21','2026-12-22','2026-12-23'].map(day=>
+    [day,mix.filter(n=>W.isBrief(n)&&n.as_of.startsWith(day)).length]));
+  assert.deepEqual(Object.values(counts),[12,12,12]);
+  assert.equal(dec23.filter(n=>n.event_date==='2026-12-23').length,4);
 });
 
 test('Digest prompts stay local, named places, other dates and private questions stay with Ask',()=>{
