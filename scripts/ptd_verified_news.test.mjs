@@ -996,11 +996,13 @@ function primaryFixture(t,{first='unsupported_claim',second='verified',repeat=fa
     if(name==='ptd_write_from_sources'){
       if(!retry&&first==='invalid')return {value:{decisions:{},stories:[]}};
       if(!retry&&first==='no_drafts')return {value:{decisions:{P1_P2:'different_event'},stories:[]}};
-      const story=retry?{...directDraft,title:'Rouen opens two electric bus routes in the city centre',place:'Rouen, France',
+      if(retry&&second==='error')throw Error('PRIVATE');
+      const story=retry&&second!=='duplicate'?{...directDraft,title:'Rouen opens two electric bus routes in the city centre',place:'Rouen, France',
         paragraphs:[{text:'On Saturday two electric bus routes opened in Rouen, connecting the railway station and the riverfront.',refs:[1,2]}]}:directDraft;
       return {value:{decisions:{P1_P2:'drafted'},stories:[story]}};
     }
     assert.equal(name,'ptd_review_from_sources');
+    if(retry&&second==='duplicate')assert.fail('duplicate was sent for review');
     return {value:{reviews:input.drafts.map(d=>decide(d,retry?second:first))}};
   };
   return {dir,calls,batches,unused,run:(sender=ask)=>scheduledPrimary({root:dir,clock,ask:sender,collect,onUnused:()=>unused.push(true)})};
@@ -1020,17 +1022,118 @@ test('an unsupported claim triggers immediate research on fresh URLs and a separ
   assert(!JSON.stringify(feed).includes('Lyon'));
 });
 
-test('no valid pair or no drafted event starts fresh discovery, while success and malformed decisions never do',async t=>{
-  for(const [first,n] of [['unpaired',2],['no_drafts',3],['verified',2]]){
+test('no valid pair or no drafted event starts fresh discovery, while malformed decisions never do',async t=>{
+  for(const [first,n] of [['unpaired',2],['no_drafts',3]]){
     const x=primaryFixture(t,{first});
     assert.equal((await x.run()).added.length,1);
     assert.equal(x.calls.length,n);
-    assert.equal(x.batches.length,first==='verified'?1:2);
+    assert.equal(x.batches.length,2);
   }
   const x=primaryFixture(t,{first:'invalid'});
   await assert.rejects(x.run(),/invalid per-pair/);
   assert.equal(x.batches.length,1);
   assert.deepEqual(x.unused,[true]);
+});
+
+test('a small first batch and a fresh second batch publish as one edition',async t=>{
+  const x=primaryFixture(t,{first:'verified'});
+  const result=await x.run();
+  assert.equal(x.calls.length,4);
+  assert.equal(x.batches.length,2);
+  assert.equal(result.added.length,2);
+  const feed=JSON.parse(readFileSync(join(x.dir,'data/ptd-ai-news.json')));
+  assert.equal(feed.verified_runs_today,1);
+  assert.deepEqual(feed.items.map(a=>a.place),['Rouen, France','Lyon, France']);
+  assert.equal(new Set(feed.used_keys).size,4);
+  assert(feed.items.every(a=>existsSync(join(x.dir,a.share))));
+  assert.equal((readFileSync(join(x.dir,'sitemap-ptd-news.xml'),'utf8').match(/<loc>/g)||[]).length,2);
+});
+
+test('failed, rejected, or repetitive supplemental reporting preserves approved articles',async t=>{
+  for(const choice of [{second:'unsupported_claim'},{repeat:true},{second:'error'},{second:'duplicate'}]){
+    const x=primaryFixture(t,{first:'verified',...choice});
+    const result=await x.run();
+    assert.equal(x.batches.length,2);
+    assert.equal(x.calls.length,choice.repeat?2:choice.second==='unsupported_claim'?4:3);
+    assert.equal(result.added.length,1);
+    assert.equal(result.added[0].title,directDraft.title);
+    assert.deepEqual(x.unused,[]);
+    const feed=JSON.parse(readFileSync(join(x.dir,'data/ptd-ai-news.json')));
+    assert.equal(feed.items.length,1);
+    assert.equal(feed.verified_runs_today,1);
+    assert.equal(feed.used_keys.length,2);
+    assert(!JSON.stringify(feed).includes('PRIVATE'));
+  }
+});
+
+test('an expiring job publishes the first approvals and a full day never starts discovery',async t=>{
+  let n=0;
+  const x=primaryFixture(t,{first:'verified',clock:()=>now+(n++)*9*60000});
+  assert.equal((await x.run()).added.length,1);
+  assert.equal(x.batches.length,1);
+  const file=join(x.dir,'data/ptd-ai-news.json');
+  const prior=JSON.parse(readFileSync(file));
+  const snapshots=Array.from({length:23},(_,i)=>{
+    const id=i.toString(16).padStart(24,'0');
+    return {...prior.items[0],id,share:'/ai-news/'+id+'.html'};
+  });
+  const full=JSON.stringify({...prior,items:[...prior.items,...snapshots]});
+  writeFileSync(file,full);
+  const out=await scheduledPrimary({root:x.dir,clock:()=>now,ask:()=>assert.fail('unexpected model request'),
+    collect:()=>assert.fail('unexpected discovery')});
+  assert(out.skipped);
+  assert.equal(readFileSync(file,'utf8'),full);
+});
+
+test('two approvals permit a supplement up to eight, while three finish the edition',async t=>{
+  for(const count of [2,3]){
+    const dir=root(t),calls=[];
+    const titles=['Lyon opens a municipal library','Nice unveils new coastal park','Paris opens city museum',
+      'Arras restores train station','Rennes builds tram line','Marseille hosts science fair',
+      'Lille completes bridge over canal','Amiens launches language courses','Nantes theatre reopens after fire',
+      'Toulouse adds two electric buses'];
+    let batches=0;
+    const collect=req=>{
+      batches++;
+      const n=batches===1?count:8,report=sampleReport(n*2);
+      report.pages.forEach((p,i)=>{
+        p.section=req.sections[i];
+        p.url=new URL('/article/batch-'+batches+'-source-'+i,p.section).href;
+      });
+      report.pairs=Array.from({length:n},(_,j)=>[2*j,2*j+1]);
+      report.checked=report.pages.length;
+      report.attempted_keys=report.pages.map(p=>sourceKey(p.url));
+      if(batches===1)report.sites=req.sections.slice(-5).map(section=>({section,stopped:true,counts:{index_access_denied:1}}));
+      if(batches===2){
+        assert.equal(req.sections.length,64);
+        assert(!req.sections.includes('https://www.fifa.com/en/news'));
+        assert(!req.sections.includes('https://globalnews.ca/money/'));
+        assert(req.sections.includes('https://www.bls.gov/bls/newsrels.htm'));
+        assert(req.sections.includes('https://www.sec.gov/newsroom/press-releases'));
+        assert(req.sections.includes('https://techcrunch.com/category/artificial-intelligence/'));
+        assert.equal(new Set(req.sections.map(s=>new URL(s).host)).size,req.sections.length);
+        assert(!existsSync(join(dir,'data/ptd-ai-news.json')));
+      }
+      return report;
+    };
+    const ask=(_s,input,_schema,name)=>{
+      calls.push(name);
+      if(batches===2){
+        assert.equal(input.recent_published.length,count);
+        assert(input.recent_published.every(p=>titles.includes(p.title)&&!p.sources));
+      }
+      if(input.drafts)return {value:{reviews:input.drafts.map(d=>decide(d,'verified'))}};
+      const pairs=Object.entries(input.candidate_pairs);
+      return {value:{decisions:Object.fromEntries(pairs.map(([key])=>[key,'drafted'])),
+        stories:pairs.map(([,pair],i)=>({...directDraft,title:titles[(batches-1)*count+i],
+          sources:pair.map(page_id=>({page_id,kind:'reporting'}))}))}};
+    };
+    const result=await scheduledPrimary({root:dir,clock:()=>now,ask,collect});
+    assert.equal(batches,count===2?2:1);
+    assert.equal(calls.length,2*batches);
+    assert.equal(result.added.length,count===2?8:3);
+    assert.equal(JSON.parse(readFileSync(join(dir,'data/ptd-ai-news.json'))).verified_runs_today,1);
+  }
 });
 
 test('no third round after two holds, earlier feed and sitemap stay byte-identical',async t=>{

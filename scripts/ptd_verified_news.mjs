@@ -349,6 +349,9 @@ export function sectionPlan(now,backup=false){
     .flatMap(([code,urls])=>urls.map(url=>[url,code])));
   const rotation=backup?[
     'https://www.channelnewsasia.com/asia','https://www.dawn.com/business',
+    'https://www.abc.net.au/news/business','https://www.koreaherald.com/Business',
+    'https://techcrunch.com/category/artificial-intelligence/','https://arstechnica.com/ai/',
+    'https://www.aljazeera.com/economy/',
     'https://www.espn.com/nfl/', 'https://www.skysports.com/f1/news'
   ]:[
     ['https://www.channelnewsasia.com/business'],
@@ -513,6 +516,17 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
   const plan=sectionPlan(now,backup);
   const available=url=>!history?.stopped.has(new URL(url).hostname);
   const sections=plan.sections.filter(available);
+  // Fill only vacated slots. Use already approved issuers as leads alongside
+  // reporting. Two separate accounts, dated text and review are still required.
+  if(backup&&history){
+    const hosts=new Set(sections.map(s=>new URL(s).hostname));
+    for(const url of ['https://www.sec.gov/newsroom/press-releases','https://www.bls.gov/bls/newsrels.htm',
+                      'https://www.census.gov/newsroom/press-releases.html','https://globalnews.ca/money/']){
+      if(sections.length>=64)break;
+      const host=new URL(url).hostname;
+      if(!hosts.has(host)&&available(url)){sections.push(url);hosts.add(host);}
+    }
+  }
   const national=Object.fromEntries(Object.entries(plan.national).filter(([url])=>available(url)));
   if(sections.length<2)hold('No remaining independent sections.');
   console.log('National sections. '+Object.keys(national).length+' across '+uniq(Object.values(national)).join(', ')+'.');
@@ -864,35 +878,52 @@ export async function generate(root=ROOT,now=Date.now(),ask=productionRequests()
         return {value:result?.value,seen:new Map()};
       }
     };
-  },stats);
+  },stats,history);
 }
 
-// Only a scheduled primary may draw its one recovery forward. Keep the later
-// trigger available when no second writer was invoked (e.g. no fresh pairs).
+// A scheduled edition gets one alternate search for a held batch or just
+// one or two approved stories. Prepare in memory and write exactly once, so a
+// failed supplemental search cannot discard or partly overwrite good work.
 export async function scheduledPrimary({root=ROOT,clock=Date.now,ask=productionRequests(),collect=discoverPages,
                                          stats={},onUnused=()=>{}}={}){
-  const start=clock(),history={attempted:new Set(),stopped:new Set(),heldTitles:[]};
-  let recoverySpent=false;
+  const start=clock(),history={attempted:new Set(),stopped:new Set(),heldTitles:[],approved:[]};
+  const inWindow=now=>Math.floor(start/(DAY/3))===Math.floor(now/(DAY/3));
+  let recoverySpent=false,first,held;
   try{
     try{
-      return await generate(root,start,ask,collect,stats,false,history);
+      first=await generate(root,start,ask,collect,stats,false,history);
+      if(first.skipped)return first;
+      if(first.added.length>=Math.min(3,first.limit))return writeEdition(root,first);
     }catch(error){
       if(!(error instanceof EmptyEdition))throw error;
-      const now=clock();
-      if(Math.floor(start/(DAY/3))!==Math.floor(now/(DAY/3))||ask.remaining?.()<2)throw error;
-      console.log('Primary held. '+error.message);
-      console.log('Checking alternate sections immediately for new reporting.');
-      const recover=(...args)=>{
-        if(!recoverySpent&&Math.floor(start/(DAY/3))!==Math.floor(clock()/(DAY/3)))
-          stop('Scheduled window expired during discovery.');
-        recoverySpent=true;
-        return ask(...args);
-      };
-      return await generate(root,now,recover,collect,{},true,history);
+      held=error;
     }
+    const now=clock();
+    // Leave enough time in the 25-minute job for discovery and two calls.
+    if(!inWindow(now)||now-start>=8*60000||ask.remaining?.()<2){
+      if(held)throw held;
+      return writeEdition(root,first);
+    }
+    if(first){
+      history.approved=first.added;
+      console.log('Retaining '+first.added.length+' approved articles while checking additional sources.');
+    }else console.log('Primary held. '+held.message);
+    console.log('Checking alternate sections immediately for new reporting.');
+    const recover=(...args)=>{
+      if(!recoverySpent&&!inWindow(clock()))stop('Scheduled window expired during discovery.');
+      recoverySpent=true;
+      return ask(...args);
+    };
+    let result;
+    try{
+      result=await generate(root,now,recover,collect,{},true,history);
+    }catch(error){
+      if(!first)throw error;
+      console.log('Keeping the first approved articles. '+(error instanceof NewsStop?error.message:'Additional research unavailable.'));
+      result=first;
+    }
+    return writeEdition(root,result);
   }catch(error){
-    // A fixed line from this entry point is the only authorization to spend
-    // a later recovery after research failed. Never log drafts or source data.
     if(!recoverySpent)onUnused();
     throw error;
   }
@@ -929,13 +960,15 @@ export function selectEdition(approved,cap){
   return approved.filter(story=>chosen.has(story));
 }
 
-async function publishEdition(root,now,provider,stats={}){
+async function publishEdition(root,now,provider,stats={},history=null){
   const prior=readPrior(root),day=new Date(now).toISOString().slice(0,10);
   const today=prior.items.filter(x=>x.evidence===EVIDENCE&&x.published_at?.slice(0,10)===day).length;
   const runs=prior.verified_run_day===day?(prior.verified_runs_today||0):0;
   if(today>=DAILY||runs>=3)return {added:[],skipped:true};
-  const cap=Math.min(LIMIT,DAILY-today);
-  const supplemental=readBriefing(root).filter(v=>Date.parse(v.as_of)<=now&&Date.parse(v.as_of)>=now-5*DAY);
+  const limit=Math.min(LIMIT,DAILY-today),pending=history?.approved||[];
+  const cap=limit-pending.length;
+  if(cap<=0)stop('No space for a supplemental edition.');
+  const supplemental=[...pending,...readBriefing(root).filter(v=>Date.parse(v.as_of)<=now&&Date.parse(v.as_of)>=now-5*DAY)];
   const recent=[...supplemental,...prior.items.filter(x=>Date.parse(x.published_at)>=now-5*DAY)].slice(0,90)
     .map(x=>({title:x.title,event_date:x.event_date||'',summary:x.summary}));
   const slot=Math.floor(new Date(now).getUTCHours()/8);
@@ -953,6 +986,9 @@ async function publishEdition(root,now,provider,stats={}){
     if(v&&v.sources.some(s=>prior.used_keys?.includes(sourceKey(s.url))))held.add('already covered');
     else if(v)valid.push(v);
   }
+  // A rejected draft from a partially successful first batch is also out of
+  // scope for the second. Only the approved summaries are sent to the writer.
+  pipeline.heldTitles?.push(...valid.map(({title})=>({title})));
   const progress=draft.value.stories.length+' drafted, '+valid.length+' passed structural/source checks.';
   stats.valid=valid.length;
   console.log(progress);
@@ -1029,12 +1065,18 @@ async function publishEdition(root,now,provider,stats={}){
   if(!added.length){
     const message='No independently reviewed drafts approved. '+progress+' '+evidence+' '+withheld.summary()+'.';
     if(rr.every(r=>!r.approved&&r.reason!=='verified'&&verdicts.has(r.reason))){
-      pipeline.heldTitles?.push(...ready.map(({title})=>({title})));
       hold(message);
     }
     stop(message);
   }
 
+  const prepared={added:[...added,...pending],prior,day,runs,limit};
+  return history?prepared:writeEdition(root,prepared);
+}
+
+function writeEdition(root,{added,prior,day,runs,limit}){
+  if(!added.length||added.length>limit||new Set(added.map(a=>a.id)).size!==added.length)
+    stop('Invalid combined edition.');
   const local=added.filter(x=>x.countries.length===1);
   console.log('Country coverage. '+local.length+' single-country stories across '+uniq(local.flatMap(x=>x.countries)).length+' countries.');
   const next=added.map(publicItem);
