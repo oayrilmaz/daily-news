@@ -3,6 +3,8 @@
   'use strict';
   // Each dated file is immutable. Keep each publication under its original date.
   const editions = Object.freeze([
+    {issue:'ptd_world_20261223', asOf:'2026-12-23T15:58:05.550Z', file:'ptd-world-20261223.json',
+      checksum:'3d1fb47e156235f551d6274b2bb96e4057d45a229fa95470ae26f922653bf76a'},
     {issue:'ptd_world_20261222', asOf:'2026-12-22T14:25:28.460Z', file:'ptd-world-20261222.json',
       checksum:'6c8da3f9bf07445dbcb422d2df0c3daaf6725f2ab14daf4700bd50e9eb60f48d'},
     {issue:'ptd_world_20261221', asOf:'2026-12-21T19:43:00.000Z', file:'ptd-world-briefs.json',
