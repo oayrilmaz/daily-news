@@ -282,6 +282,17 @@ class DiscoveryTests(unittest.TestCase):
         self.assertLessEqual(report["checked"],32)
         self.assertTrue(all(p["status"]=="read" for p in report["pages"]))
 
+    def test_recovery_remembers_denials_and_all_attempted_articles_without_text(self):
+        report, calls = scenario()
+        keys = report["attempted_keys"]
+        self.assertEqual(len(set(keys)), report["checked"])
+        self.assertTrue(all(d.re.fullmatch("[a-f0-9]{64}", k) for k in keys))
+        for host, path in calls:
+            if path.startswith("/article/"):
+                self.assertIn(d.hashlib.sha256(("https://"+host+path).encode()).hexdigest(), keys)
+        stopped = {site["section"] for site in report["sites"] if site["stopped"]}
+        self.assertEqual(stopped, {FIXED_SECTIONS[2]})
+
     def test_all_restricted_results_in_no_candidates(self):
         report,calls=scenario(True)
         self.assertEqual(report["pages"],[])
@@ -293,7 +304,7 @@ class DiscoveryTests(unittest.TestCase):
             report=d.discover(REQUEST)
             self.assertEqual(get.call_count,len(REQUEST["sections"]))
             self.assertEqual(report["checked"],0)
-            self.assertTrue(all(s["counts"]["index_robots_denied"]==1 for s in report["sites"]))
+            self.assertTrue(all(s["counts"]["index_robots_denied"]==1 and s["stopped"] for s in report["sites"]))
 
     def test_two_unrelated_headlines_do_not_trigger_article_reads(self):
         self.assertFalse(d.overlaps(["Lyon builds new libraries this week","Broadway theatre returns with ballet"]))

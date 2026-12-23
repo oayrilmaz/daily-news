@@ -283,7 +283,7 @@ test('replay of the screenshot counts with no new page proof is still rejected, 
   assert.equal(readFileSync(f,'utf8'),previous);assert(!existsSync(join(r,'ai-news')));
 });
 
-import {generate as publish, sectionsFor, sectionPlan, selectEdition, productionRequests} from './ptd_verified_news.mjs';
+import {generate as publish, scheduledPrimary, sectionsFor, sectionPlan, selectEdition, productionRequests} from './ptd_verified_news.mjs';
 
 // These exercise the live entry point with no network. The Python fixture
 // drives the real parser, robot policies, matching and publisher reader.
@@ -964,6 +964,132 @@ test('recovery reads the alternate sections and keeps a completed editorial reje
   assert.equal(calls,2);
   assert.deepEqual(waits,[]);
   assert(!existsSync(join(dir,'ai-news')));
+});
+
+// Scheduled recovery uses the same publication gate and the same clock as production.
+function primaryFixture(t,{first='unsupported_claim',second='verified',repeat=false,clock=()=>now}={}){
+  const dir=root(t),batches=[],calls=[],unused=[];
+  const collect=req=>{
+    const report=currentReport(),retry=batches.length>0;
+    assert(batches.length<2);
+    if(retry){
+      assert.deepEqual(new Set(req.exclude_keys),new Set(batches[0].attempted_keys));
+      assert(!req.sections.some(s=>new URL(s).host==='www.dawn.com'));
+      assert.deepEqual(req.national,sectionPlan(now,true).national);
+      for(const p of report.pages){
+        p.section=req.sections.find(s=>new URL(s).host===new URL(p.url).host);
+        if(!repeat)p.url=p.url.replace('library-saturday','bus-opening');
+      }
+      report.sites=[];
+      report.attempted_keys=report.pages.map(p=>sourceKey(p.url));
+      report.checked=report.pages.length;
+    }else{
+      assert.deepEqual(req.sections,sectionsFor(now));
+      if(first==='unpaired')report.pairs=[];
+    }
+    batches.push(report);
+    return report;
+  };
+  const ask=(_s,input,_schema,name)=>{
+    const retry=batches.length===2;
+    calls.push(name);
+    if(name==='ptd_write_from_sources'){
+      if(!retry&&first==='invalid')return {value:{decisions:{},stories:[]}};
+      if(!retry&&first==='no_drafts')return {value:{decisions:{P1_P2:'different_event'},stories:[]}};
+      const story=retry?{...directDraft,title:'Rouen opens two electric bus routes in the city centre',place:'Rouen, France',
+        paragraphs:[{text:'On Saturday two electric bus routes opened in Rouen, connecting the railway station and the riverfront.',refs:[1,2]}]}:directDraft;
+      return {value:{decisions:{P1_P2:'drafted'},stories:[story]}};
+    }
+    assert.equal(name,'ptd_review_from_sources');
+    return {value:{reviews:input.drafts.map(d=>decide(d,retry?second:first))}};
+  };
+  return {dir,calls,batches,unused,run:(sender=ask)=>scheduledPrimary({root:dir,clock,ask:sender,collect,onUnused:()=>unused.push(true)})};
+}
+
+test('an unsupported claim triggers immediate research on fresh URLs and a separate review, publishing once',async t=>{
+  const x=primaryFixture(t);
+  const result=await x.run();
+  assert.equal(result.added.length,1);
+  assert.deepEqual(x.calls,['ptd_write_from_sources','ptd_review_from_sources','ptd_write_from_sources','ptd_review_from_sources']);
+  assert.equal(x.batches.length,2);
+  assert.deepEqual(x.unused,[]);
+  const feed=JSON.parse(readFileSync(join(x.dir,'data/ptd-ai-news.json')));
+  assert.equal(feed.verified_runs_today,1);
+  assert.match(feed.items[0].title,/Rouen/);
+  assert.deepEqual(feed.used_keys,x.batches[1].pages.map(p=>sourceKey(p.url)));
+  assert(!JSON.stringify(feed).includes('Lyon'));
+});
+
+test('no valid pair or no drafted event starts fresh discovery, while success and malformed decisions never do',async t=>{
+  for(const [first,n] of [['unpaired',2],['no_drafts',3],['verified',2]]){
+    const x=primaryFixture(t,{first});
+    assert.equal((await x.run()).added.length,1);
+    assert.equal(x.calls.length,n);
+    assert.equal(x.batches.length,first==='verified'?1:2);
+  }
+  const x=primaryFixture(t,{first:'invalid'});
+  await assert.rejects(x.run(),/invalid per-pair/);
+  assert.equal(x.batches.length,1);
+  assert.deepEqual(x.unused,[true]);
+});
+
+test('no third round after two holds, earlier feed and sitemap stay byte-identical',async t=>{
+  const x=primaryFixture(t,{first:'not_independent',second:'unsupported_claim'});
+  const prior='{"version":1,"public_only":true,"items":[]}\n';
+  mkdirSync(join(x.dir,'data'));
+  writeFileSync(join(x.dir,'data/ptd-ai-news.json'),prior);
+  writeFileSync(join(x.dir,'sitemap-ptd-news.xml'),'original');
+  await assert.rejects(x.run(),/claim not supported/);
+  assert.deepEqual(x.unused,[]);
+  assert.equal(x.calls.length,4);
+  assert.equal(readFileSync(join(x.dir,'data/ptd-ai-news.json'),'utf8'),prior);
+  assert.equal(readFileSync(join(x.dir,'sitemap-ptd-news.xml'),'utf8'),'original');
+  assert(!existsSync(join(x.dir,'ai-news')));
+});
+
+test('no resubmission of previously considered URLs and no immediate retry outside the window',async t=>{
+  const x=primaryFixture(t,{repeat:true});
+  await assert.rejects(x.run(),/No usable pair/);
+  assert.equal(x.calls.length,2);
+  assert.deepEqual(x.unused,[true]);
+  let tick=now;
+  const y=primaryFixture(t,{clock:()=>{const time=tick;tick+=8*3600000;return time;}});
+  await assert.rejects(y.run(),/claim not supported/);
+  assert.equal(y.batches.length,1);
+  assert.deepEqual(y.unused,[true]);
+});
+
+test('a transient HTTP retry cannot leave an unfunded second review or exceed four requests',async t=>{
+  const x=primaryFixture(t);
+  let calls=0;
+  mockApi(t,()=>{
+    if(++calls===1)return new Response('',{status:503});
+    if(calls===2)return completed({decisions:{P1_P2:'drafted'},stories:[directDraft]},[]);
+    return completed({reviews:[{...passageApproval,approved:false,reason:'not_independent'}]},[]);
+  });
+  const ask=productionRequests(()=>{});
+  await assert.rejects(x.run(ask),/sources not independent/);
+  assert.equal(calls,3);
+  assert.equal(x.batches.length,1);
+  assert.deepEqual(x.unused,[true]);
+  assert.equal(ask.remaining(),1);
+});
+
+test('recovery permits no fifth request after an unavailable independent reviewer',async t=>{
+  const x=primaryFixture(t);
+  let calls=0;
+  mockApi(t,()=>{
+    calls++;
+    if(calls===1)return completed({decisions:{P1_P2:'drafted'},stories:[directDraft]},[]);
+    if(calls===2)return completed({reviews:[{...passageApproval,approved:false,reason:'unsupported_claim'}]},[]);
+    if(calls===3)return completed({decisions:{P1_P2:'drafted'},stories:[
+      {...directDraft,title:'Rouen opens two electric bus routes in the city centre',place:'Rouen, France'}]},[]);
+    return new Response('',{status:503});
+  });
+  await assert.rejects(x.run(productionRequests(()=>assert.fail('no more retries'))),/Source review HTTP 503/);
+  assert.equal(calls,4);
+  assert.deepEqual(x.unused,[]);
+  assert(!existsSync(join(x.dir,'data/ptd-ai-news.json')));
 });
 
 test('review twelve distinct drafts before applying the eight-story publication cap',async t=>{

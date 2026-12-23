@@ -250,6 +250,10 @@ export function validate(d,seen,prior,now,onReject=()=>{}){
 }
 
 class NewsStop extends Error {}
+// A valid editorial hold is distinct from a broken receipt, API error or
+// publishing failure. Only holds can start another search in this process.
+class EmptyEdition extends NewsStop {}
+const hold = message => { throw new EmptyEdition(message); };
 const stop = message => { throw new NewsStop(message); };
 const counts = () => {
   const tally=new Map();
@@ -505,11 +509,15 @@ function orderForWriter(options){
   return [...first,...extra,...ranked.slice(DRAFT_LIMIT).filter(p=>!extra.includes(p))];
 }
 
-export async function preflight(prior,now,collect=discoverPages,stats={},backup=false){
-  const {sections,national}=sectionPlan(now,backup);
+export async function preflight(prior,now,collect=discoverPages,stats={},backup=false,history=null){
+  const plan=sectionPlan(now,backup);
+  const available=url=>!history?.stopped.has(new URL(url).hostname);
+  const sections=plan.sections.filter(available);
+  const national=Object.fromEntries(Object.entries(plan.national).filter(([url])=>available(url)));
+  if(sections.length<2)hold('No remaining independent sections.');
   console.log('National sections. '+Object.keys(national).length+' across '+uniq(Object.values(national)).join(', ')+'.');
-  const exclude=new Set(prior.used_keys||[]);
-  const report=await collect({now:new Date(now).toISOString(),sections,national,exclude_keys:[...exclude].slice(0,400),domains:batchHosts(sections)});
+  const exclude=new Set([...(prior.used_keys||[]).slice(0,400),...(history?.attempted||[])]);
+  const report=await collect({now:new Date(now).toISOString(),sections,national,exclude_keys:[...exclude],domains:batchHosts(sections)});
   if(!Array.isArray(report?.pages)||!Array.isArray(report?.pairs)||!Array.isArray(report?.sites)||
       !Number.isInteger(report.checked)||report.checked>64||report.checked<report.pages.length||
       report.pages.length>64||report.pairs.length>2016)stop('Invalid discovery report.');
@@ -523,6 +531,14 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
     bound.add(p.url);
   }
   readIndex(pages.map(p=>({url:p.url,published:p.date})),pages);
+  if(history){
+    if(!Array.isArray(report.attempted_keys)||report.attempted_keys.length!==report.checked||
+       !report.attempted_keys.every(k=>typeof k==='string'&&/^[a-f0-9]{64}$/.test(k))||
+       pages.some(p=>!report.attempted_keys.includes(sourceKey(p.url))))
+      stop('Incomplete discovery history.');
+    for(const key of report.attempted_keys)history.attempted.add(key);
+    for(const site of report.sites)if(site.stopped)history.stopped.add(new URL(site.section).hostname);
+  }
   const selected=new Map(),pairs=[],known=new Set(),discarded=counts();
   let room=evidenceLimit;
   const options=[];
@@ -566,7 +582,7 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
   console.log('Before AI. '+report.checked+' article checks, '+pages.length+' readable pages, '+
     selected.size+' usable pages, '+pairs.length+' candidate pairs.');
   stats.pairs=pairs.length;
-  if(!pairs.length)stop('No usable pair of current publisher pages. No AI request made.');
+  if(!pairs.length)hold('No usable pair of current publisher pages. No AI request made.');
   const byID=new Map([...selected.values()].map(p=>[p.id,p]));
   const cards=[...selected.values()].map((p,i)=>{
     const peers=uniq(pairs.filter(pair=>pair.includes(p.id)).flat()).filter(id=>id!==p.id).map(id=>byID.get(id));
@@ -632,7 +648,8 @@ function checkDecisions(pool,value,stats){
   stats.different_events=Object.values(votes).filter(x=>x==='different_event').length;
   if(!value.stories.length){
     if(keys.some(k=>votes[k]==='drafted'))stop('Writer marked a pair drafted but supplied no story. No review requested.');
-    stop('No source-grounded drafts from '+keys.length+' pairs. '+tally.summary()+'. No review requested.');
+    if(keys.some(k=>['corroborates','limit'].includes(votes[k])))stop('Inconsistent decision without a draft.');
+    hold('No source-grounded drafts from '+keys.length+' pairs. '+tally.summary()+'. No review requested.');
   }
   return votes;
 }
@@ -722,17 +739,26 @@ function httpFailure(stage,response,code){
 }
 
 export function productionRequests(wait=sleep){
-  let retried=false;
-  return async (...args)=>{
-    try{return await searchAPI(...args);}
+  let retried=false,remaining=4;
+  const send=(...args)=>{
+    if(!remaining)stop('Editorial request limit reached.');
+    remaining--;
+    return searchAPI(...args);
+  };
+  const ask=async (...args)=>{
+    try{return await send(...args);}
     catch(error){
-      if(retried||!(error instanceof TemporaryFailure))throw error;
+      // A retried writer must still leave one call for independent review.
+      const reserve=args[3]==='ptd_write_from_sources'?1:0;
+      if(remaining<=reserve||retried||!(error instanceof TemporaryFailure))throw error;
       retried=true;
       console.log('Temporary API error. Retrying the affected stage once after '+Math.ceil(error.delay/1000)+' seconds.');
       await wait(error.delay);
-      return searchAPI(...args);
+      return send(...args);
     }
   };
+  ask.remaining=()=>remaining;
+  return ask;
 }
 
 export async function searchAPI(system,input,schema,name){
@@ -802,11 +828,13 @@ const coverage=[['Europe, Africa and Middle East','Politics, business, energy, c
 // Production uses direct, dated publisher receipts exclusively. There is no
 // fallback to the previous paid search flow. The shared editorial pipeline
 // also accepts explicit research adapters for replaying earlier failures.
-export async function generate(root=ROOT,now=Date.now(),ask=productionRequests(),collect=discoverPages,stats={},backup=false){
+export async function generate(root=ROOT,now=Date.now(),ask=productionRequests(),collect=discoverPages,stats={},backup=false,history=null){
   return publishEdition(root,now,async prior=>{
-    const pool=await preflight(prior,now,collect,stats,backup);
+    const pool=await preflight(prior,now,collect,stats,backup,history);
     return {
       draftCap:DRAFT_LIMIT,
+      // Local duplicate check only. Never show rejected text to the next writer.
+      heldTitles:history?.heldTitles,
       async draft(brief){
         const event_calendar=Array.from({length:4},(_,i)=>{
           const date=new Date(now-i*DAY).toISOString().slice(0,10);
@@ -837,6 +865,37 @@ export async function generate(root=ROOT,now=Date.now(),ask=productionRequests()
       }
     };
   },stats);
+}
+
+// Only a scheduled primary may draw its one recovery forward. Keep the later
+// trigger available when no second writer was invoked (e.g. no fresh pairs).
+export async function scheduledPrimary({root=ROOT,clock=Date.now,ask=productionRequests(),collect=discoverPages,
+                                         stats={},onUnused=()=>{}}={}){
+  const start=clock(),history={attempted:new Set(),stopped:new Set(),heldTitles:[]};
+  let recoverySpent=false;
+  try{
+    try{
+      return await generate(root,start,ask,collect,stats,false,history);
+    }catch(error){
+      if(!(error instanceof EmptyEdition))throw error;
+      const now=clock();
+      if(Math.floor(start/(DAY/3))!==Math.floor(now/(DAY/3))||ask.remaining?.()<2)throw error;
+      console.log('Primary held. '+error.message);
+      console.log('Checking alternate sections immediately for new reporting.');
+      const recover=(...args)=>{
+        if(!recoverySpent&&Math.floor(start/(DAY/3))!==Math.floor(clock()/(DAY/3)))
+          stop('Scheduled window expired during discovery.');
+        recoverySpent=true;
+        return ask(...args);
+      };
+      return await generate(root,now,recover,collect,{},true,history);
+    }
+  }catch(error){
+    // A fixed line from this entry point is the only authorization to spend
+    // a later recovery after research failed. Never log drafts or source data.
+    if(!recoverySpent)onUnused();
+    throw error;
+  }
 }
 
 // Earlier research receipts can be replayed offline against the same gate.
@@ -890,7 +949,7 @@ async function publishEdition(root,now,provider,stats={}){
   const valid=[],held=counts();
   for(const d of draft.value.stories){
     if(!d){held.add('unrecognized evidence pair');continue;}
-    const v=validate(d,draft.seen,[...prior.items,...supplemental,...valid],now,held.add);
+    const v=validate(d,draft.seen,[...prior.items,...supplemental,...valid,...(pipeline.heldTitles||[])],now,held.add);
     if(v&&v.sources.some(s=>prior.used_keys?.includes(sourceKey(s.url))))held.add('already covered');
     else if(v)valid.push(v);
   }
@@ -912,7 +971,7 @@ async function publishEdition(root,now,provider,stats={}){
     else ready.push(v);
   }
   if(blocked.summary())console.log('Held before independent review. '+blocked.summary()+'.');
-  if(!ready.length)stop('No draft had eligible pages for review. '+progress+' '+blocked.summary()+'. Review request skipped.');
+  if(!ready.length)hold('No draft had eligible pages for review. '+progress+' '+blocked.summary()+'. Review request skipped.');
   const cases=pipeline.reviewOptions?.(ready,pages,prior,now,draft)||ready.map((story,group)=>({story,group}));
   stats.stories=ready.length;
   stats.extra_pairs=cases.length-ready.length;
@@ -967,7 +1026,14 @@ async function publishEdition(root,now,provider,stats={}){
   }
   stats.other=rr.filter(r=>!r.approved&&!['insufficient_context','not_independent'].includes(r.reason)).length;
   if(withheld.summary())console.log('Withheld during review. '+withheld.summary()+'.');
-  if(!added.length)stop('No independently reviewed drafts approved. '+progress+' '+evidence+' '+withheld.summary()+'.');
+  if(!added.length){
+    const message='No independently reviewed drafts approved. '+progress+' '+evidence+' '+withheld.summary()+'.';
+    if(rr.every(r=>!r.approved&&r.reason!=='verified'&&verdicts.has(r.reason))){
+      pipeline.heldTitles?.push(...ready.map(({title})=>({title})));
+      hold(message);
+    }
+    stop(message);
+  }
 
   const local=added.filter(x=>x.countries.length===1);
   console.log('Country coverage. '+local.length+' single-country stories across '+uniq(local.flatMap(x=>x.countries)).length+' countries.');
@@ -1002,7 +1068,11 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
       await preflight(readPrior(ROOT),Date.now());
       console.log('Candidate passages prepared. Same-event verification, drafting and independent review have not run. No AI call or website write.');
     }else if(process.argv.length===2){
-      const r=await generate(ROOT,Date.now(),productionRequests(),discoverPages,stats,process.env.PTD_NEWS_BACKUP==='1');
+      const backup=process.env.PTD_NEWS_BACKUP==='1';
+      const primary=process.env.PTD_NEWS_PRIMARY==='1'&&process.env.GITHUB_EVENT_NAME==='schedule'&&
+        process.env.PTD_PREVIEW_REPORT!=='1'&&!backup;
+      const r=primary?await scheduledPrimary({stats,onUnused:()=>console.log('PTD scheduled recovery unused v1')}):
+        await generate(ROOT,Date.now(),productionRequests(),discoverPages,stats,backup);
       console.log(r.skipped?'Daily verified news cap reached.':'Prepared '+r.added.length+' source-reviewed AI news articles for the commit step.');
     }else stop('Unsupported command. No AI request made.');
   }catch(error){
