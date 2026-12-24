@@ -32,7 +32,12 @@ def recovery_available(run_id, get, log):
     # Only a standalone, timestamped marker is trusted. A missing log, a
     # test's prefixed output or a job interrupted mid-request is insufficient.
     marker = rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z PTD scheduled recovery unused v1"
-    return any(re.fullmatch(marker, line) for line in log(job["id"]).splitlines())
+    try:
+        return any(re.fullmatch(marker, line) for line in log(job["id"]).splitlines())
+    except (subprocess.SubprocessError, OSError):
+        # A denied or unavailable log is not proof of an unused paid round.
+        print("Previous recovery receipt unavailable. No additional paid attempt.")
+        return False
 
 
 def choose(rows, run_id, now, *, published=(), attempt=1, previous=None, available=None):

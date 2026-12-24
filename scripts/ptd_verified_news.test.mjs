@@ -1228,4 +1228,80 @@ test('review twelve distinct drafts before applying the eight-story publication 
   assert.equal((readFileSync(join(dir,'sitemap-ptd-news.xml'),'utf8').match(/<loc>/g)||[]).length,8);
 });
 
+import {targetedResearch} from './ptd_verified_news.mjs';
+
+test('event-first research uses a separate direct evidence review and never publishes source links',async t=>{
+  const dir=root(t),calls=[];
+  const ask=async (system,input,format,name)=>{
+    calls.push(name);
+    if(name==='ptd_research'){
+      assert.match(system,/individual events by the specific actor/);
+      assert.equal(input.max_stories,8);
+      return {value:{stories:[draft]},seen};
+    }
+    assert.equal(name,'ptd_review_from_sources');
+    assert.equal(input.drafts.length,1);
+    assert(input.drafts[0].sources.every(s=>s.passages.length>=2));
+    return {value:{reviews:[decide(input.drafts[0],'verified')]},seen:new Map()};
+  };
+  const result=await targetedResearch(dir,now,ask,receipts);
+  assert.deepEqual(calls,['ptd_research','ptd_review_from_sources']);
+  assert.equal(result.added.length,1);
+  const raw=readFileSync(join(dir,'data/ptd-ai-news.json'),'utf8');
+  assert(!raw.includes(a)&&!raw.includes(b)&&!raw.includes('PRIVATE_MARKER'));
+  assert.equal(JSON.parse(raw).items[0].evidence,EVIDENCE);
+});
+
+test('targeted research cannot bypass a refused page or two copies of one wire',async t=>{
+  for(const get of [
+    xs=>[checked(xs[0],0),{url:xs[1].url,status:'access_denied'}],
+    xs=>receipts(xs).map(p=>({...p,wires:['Reuters']}))
+  ]){
+    const dir=root(t);let calls=0;
+    const ask=async()=>{calls++;return {value:{stories:[draft]},seen};};
+    await assert.rejects(targetedResearch(dir,now,ask,get),/Review request skipped/);
+    assert.equal(calls,1);
+    assert(!existsSync(join(dir,'data/ptd-ai-news.json')));
+  }
+});
+
+test('event-first primary can recover using fresh direct publisher evidence without repeating search',async t=>{
+  const dir=root(t),calls=[];
+  const primary=(r,n,ask,_collect,stats,backup,history)=>
+    targetedResearch(r,n,ask,()=>assert.fail('no source checks for empty search'),stats,backup,history);
+  const ask=async(_s,input,_f,name)=>{
+    calls.push(name);
+    if(name==='ptd_research')return {value:{stories:[]},seen};
+    if(name==='ptd_write_from_sources')return {value:{decisions:{P1_P2:'drafted'},stories:[directDraft]}};
+    return {value:{reviews:[decide(input.drafts[0],'verified')]},seen:new Map()};
+  };
+  const collect=req=>{
+    const report=currentReport();
+    for(const p of report.pages)p.section=req.sections.find(s=>new URL(s).host===new URL(p.url).host);
+    report.sites=[];
+    return report;
+  };
+  const result=await scheduledPrimary({root:dir,clock:()=>now,ask,collect,primary});
+  assert.equal(result.added.length,1);
+  assert.deepEqual(calls,['ptd_research','ptd_write_from_sources','ptd_review_from_sources']);
+});
+
+test('a failed supplement keeps a targeted primary approval and its original timestamp',async t=>{
+  const dir=root(t),calls=[];
+  const primary=(r,n,ask,_collect,stats,backup,history)=>
+    targetedResearch(r,n,ask,receipts,stats,backup,history);
+  const ask=async(_s,input,_f,name)=>{
+    calls.push(name);
+    if(name==='ptd_research')return {value:{stories:[draft]},seen};
+    assert.equal(name,'ptd_review_from_sources');
+    return {value:{reviews:[decide(input.drafts[0],'verified')]},seen:new Map()};
+  };
+  const result=await scheduledPrimary({root:dir,clock:()=>now,ask,primary,collect:()=>{
+    throw Error('unavailable alternate source discovery');
+  }});
+  assert.equal(result.added.length,1);
+  assert.equal(result.added[0].published_at,new Date(now).toISOString());
+  assert.deepEqual(calls,['ptd_research','ptd_review_from_sources']);
+});
+
 import './ptd_world.test.mjs';

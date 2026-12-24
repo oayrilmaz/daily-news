@@ -201,6 +201,13 @@ def check_slots():
     assert recovery_available(170,get,log)
     for invalid in (b'',token,stamp+b'# '+token,stamp+token+b' extra',stamp+b'not authorized'):
         assert not recovery_available(170,get,lambda _:invalid)
+    import subprocess
+    def denied(_):
+        raise subprocess.CalledProcessError(1,['gh','api','logs'])
+    def timed_out(_):
+        raise subprocess.TimeoutExpired(['gh','api','logs'],30)
+    assert not recovery_available(170,get,denied)
+    assert not recovery_available(170,get,timed_out)
     step['conclusion']='skipped'
     assert recovery_available(170,get,None)
     step['conclusion']='success'
