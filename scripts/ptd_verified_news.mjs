@@ -851,7 +851,7 @@ export async function generate(root=ROOT,now=Date.now(),ask=productionRequests()
   return publishEdition(root,now,async prior=>{
     const pool=await (poolFactory?poolFactory(prior):preflight(prior,now,collect,stats,backup,history));
     return {
-      draftCap:DRAFT_LIMIT,
+      draftCap:DRAFT_LIMIT,allowRecovery:Boolean(poolFactory),
       // Local duplicate check only. Never show rejected text to the next writer.
       heldTitles:history?.heldTitles,
       async draft(brief){
