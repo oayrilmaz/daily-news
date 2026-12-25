@@ -81,6 +81,14 @@ def choose(rows, run_id, now, *, published=(), attempt=1, previous=None, availab
     return None
 
 
+def job_log(api, job_id):
+    # GitHub Actions logs include ANSI escape sequences. Capture them as bytes,
+    # never print them; only the exact timestamped marker is interpreted.
+    return subprocess.check_output(
+        ["gh", "api", "--allow-escape-sequences", f"{api}/jobs/{int(job_id)}/logs"],
+        timeout=30)
+
+
 def main():
     mode = "manual"
     if os.environ["GITHUB_EVENT_NAME"] == "schedule":
@@ -92,7 +100,7 @@ def main():
             return json.loads(subprocess.check_output(["gh", "api", api + path], timeout=30))
 
         def log(job_id):
-            return subprocess.check_output(["gh", "api", f"{api}/jobs/{int(job_id)}/logs"], timeout=30)
+            return job_log(api, job_id)
 
         history = get("/workflows/ptd-world-news.yml/runs?branch=main&event=schedule&per_page=100")
         previous = get(f"/runs/{run_id}/attempts/1") if attempt == 2 else None
