@@ -12,7 +12,7 @@ jobs:
   check:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,5 +38,11 @@ jobs:
           else
             node scripts/ptd_audit.mjs ongoing
           fi
+      # Only an explicitly named same-repository branch opts in. This step
+      # receives no tokens, model credentials or repository write permission.
+      - name: Check live publisher access and event matching without AI or publishing
+        if: startsWith(github.head_ref, 'ptd-live-')
+        run: node scripts/ptd_verified_news.mjs --check-sources
       - name: Confirm the check changed no files
+        if: always()
         run: test -z "$(git status --porcelain --untracked-files=all)"

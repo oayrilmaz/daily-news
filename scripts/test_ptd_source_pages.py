@@ -44,6 +44,10 @@ class ReaderTests(unittest.TestCase):
     def test_wire_credits_beyond_first_visible_paragraphs(self):
         for fragment, agency in [
             ('<meta name="author" content="Reuters">', 'Reuters'),
+            ('<meta name="author" content="Yonhap News Agency">', 'Yonhap'),
+            ('<meta name="author" content="The Canadian Press">', 'Canadian Press'),
+            ('<meta name="author" content="Australian Associated Press">', 'AAP'),
+            ('<p>Source: AAP</p>', 'AAP'),
             ('<meta name="article:author" content="Associated Press">', 'AP'),
             ('<header><span class="byline">By Reuters</span></header>', 'Reuters'),
             ('<div class="article-byline">Reported by Agence France-Presse</div>', 'AFP'),
@@ -240,6 +244,112 @@ def scenario(blocked=False):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_dated_issuer_page_finds_reporting_with_an_unrelated_title(self):
+        feed = "https://www.federalreserve.gov/feeds/press_all.xml"
+        release = "/newsevents/pressreleases/other20261219a.htm"
+        story = "/news/2053746"
+        title = "Board adopts revised operating timetable"
+        alternate = "Weekend transfers to reach rural banks in Colorado"
+        self.assertFalse(d.overlaps([title, alternate]))
+        xml = f"""<rss version="2.0"><channel><item>
+            <title>{title}</title><link>https://www.federalreserve.gov{release}</link>
+            <pubDate>Sat, 19 Dec 2026 14:00:00 GMT</pubDate>
+            <description>Never use the feed as a source of facts.</description>
+            </item></channel></rss>"""
+        issuer = f"""<main><div id="article"><p>December 19, 2026</p><h3>{title}</h3>
+            <p>On Saturday the Federal Reserve began a trial of weekend transfers for rural banks in Colorado.</p>
+            <p>The program allows participating institutions to settle transactions in the evening on both days of the weekend, with the same limits as weekdays.</p></div></main>"""
+        press = f"""{META}<article><h1>{alternate}</h1>
+            <p>Several rural banks in Colorado recorded their first weekend transfers on Saturday when a new Federal Reserve trial began.</p>
+            <p>Branch managers confirmed that customers moved funds successfully during the extended operating hours, including on Saturday evening.</p></article>"""
+
+        def collect(index=xml, page=issuer, robots="", excluded=()):
+            calls = []
+            def fetch(host, path, robots=False, feed=False):
+                calls.append((host, path, feed))
+                if robots:
+                    return rules if host == "www.federalreserve.gov" else ""
+                if feed and path == "/feeds/press_all.xml":
+                    return index
+                if path == "/world":
+                    return f'<a aria-label="{alternate}" href="{story}"><img src="photo.jpg"></a>'
+                return {release:page, story:press}[path]
+            rules = robots
+            request = {**REQUEST, "sections":[feed, "https://www.dawn.com/world"],
+                       "domains":["federalreserve.gov", "dawn.com"], "exclude_keys":excluded}
+            with patch.object(d.r, "get", side_effect=fetch), patch.object(d.time, "sleep"):
+                return d.discover(request), calls
+
+        report, calls = collect()
+        self.assertEqual(report["pairs"], [(0, 1)])
+        self.assertEqual(report["checked"], 2)
+        self.assertEqual([p["date"] for p in report["pages"]], [DAY, DAY])
+        self.assertNotIn("Never use the feed", str(report))
+        self.assertEqual([path for _,path,feed_request in calls if feed_request], ["/feeds/press_all.xml"])
+        self.assertLess(calls.index(("www.federalreserve.gov", release, False)),
+                        calls.index(("www.dawn.com", story, False)))
+        for options in ({"index":"<rss>"}, {"index":xml.replace("19 Dec", "10 Dec")},
+                        {"page":issuer.replace("December 19, 2026","")},
+                        {"page":issuer.replace("December 19, 2026","October 19, 2026")},
+                        {"page":"<meta name='robots' content='noai'>"+issuer},
+                        {"robots":"User-agent: *\nDisallow: /feeds/"},
+                        {"robots":"User-agent: *\nDisallow: /newsevents/"},
+                        {"excluded":report["attempted_keys"]}):
+            with self.subTest(options=options):
+                held, calls = collect(**options)
+                self.assertEqual((held["pages"], held["pairs"]), ([], []))
+                self.assertNotIn(("www.dawn.com", story, False), calls)
+                if "robots" in options:
+                    self.assertNotIn(("www.federalreserve.gov", release, False), calls)
+
+    def test_issuer_seed_round_robin_shares_existing_budget(self):
+        sites = [d.Publisher(url, [d.urlsplit(url).hostname], 0)
+                 for url in sorted(d.feeds.FEEDS)]
+        leads = [(site, str(i), "A new record") for site in sites for i in range(5)]
+        seeds = d.issuer_seeds(leads)
+        self.assertEqual(len(seeds), min(8, 2*len(sites)))
+        self.assertEqual(len({leads[i][0] for i in seeds}), min(8, len(sites)))
+        self.assertFalse(d.issuer_seeds(leads[:5]))
+
+    def test_christmas_address_matches_but_same_places_and_people_do_not(self):
+        # Synthetic examples with the differing angles seen on December 25.
+        a = {"section":"one", "heading":"King cautions against the harm of technology",
+             "lines":["King Charles used his Christmas message to ask people to value compassion over technology.",
+                      "He spoke in London during the annual broadcast about community and sustainability."]}
+        b = {"section":"two", "heading":"King Charles on keeping humanity ahead of technology",
+             "lines":["In a message for Christmas, King Charles focused on the role of technology in people's lives.",
+                      "Compassion and the value of community featured in his address from London."]}
+        c = {"section":"three", "heading":"King Charles brings family to London for Christmas",
+             "lines":["King Charles joined his family at a Christmas gathering in London on Friday.",
+                      "The latest official statement included further information about the royal visit."]}
+        other = {"section":"four", "heading":"Pope Leo issues a Christmas call for compassion",
+                 "lines":["Pope Leo emphasized compassion and humanity in his Christmas message.",
+                          "He spoke about civilians caught in wars during his annual broadcast from Rome."]}
+        self.assertEqual(d.overlaps([a["heading"], b["heading"]]), [(0,1)])
+        self.assertEqual(d.event_pairs([a, b, c, other]), [(0,1)])
+
+    def test_one_rare_term_can_prompt_one_read_but_never_establishes_a_match(self):
+        labels = ["Spacewalk resumes after overnight delay", "Orbital coolant pump fault prompts spacewalk"]
+        sites = [d.Publisher(url, REQUEST["domains"], 0) for url in FIXED_SECTIONS[:2]]
+        leads = [(site, "", label) for site, label in zip(sites, labels)]
+        self.assertFalse(d.overlaps(labels))
+        self.assertEqual(d.newsroom_seeds(leads, []), [0])
+        self.assertFalse(d.newsroom_seeds(leads, [(0,1)]))
+        self.assertFalse(d.newsroom_seeds([leads[0], (sites[1], "", "Unrelated football final")], []))
+        pages = [{"section": "one", "heading": labels[0], "lines": ["The spacewalk involved a coolant pump repair in orbit."]},
+                 {"section": "two", "heading": labels[1], "lines": ["A spacewalk was postponed during the launch."]}]
+        self.assertEqual(d.overlaps(labels, {0:pages[0]}), [(0,1)])
+        self.assertFalse(d.event_pairs(pages))
+
+    def test_repeated_unreadable_layout_preserves_remaining_budget(self):
+        site = d.Publisher(FIXED_SECTIONS[0], REQUEST["domains"], 0)
+        site.links = {str(i): "Title" for i in range(5)}
+        with patch.object(site, "fetch", side_effect=d.r.Hold("layout")) as fetch:
+            for link in site.links:
+                self.assertIsNone(site.read(link, ANOW))
+        self.assertEqual(fetch.call_count, 2)
+        self.assertTrue(site.stopped)
+
     def test_same_host_public_article_only(self):
         section = FIXED_SECTIONS[0]
         for href in ["https://private.apnews.com/article/fixture", "//apnews.com/article/fixture",
@@ -256,6 +366,10 @@ class DiscoveryTests(unittest.TestCase):
         def capture(snippet):
             return d.Section(FIXED_SECTIONS[0], REQUEST["domains"]).leads(snippet)
         self.assertEqual(len(capture(element)), 1)
+        self.assertEqual(len(capture("<article><header><h2>"+element+"</h2></header></article>")), 1)
+        self.assertFalse(capture("<article><header hidden>"+element+"</header></article>"))
+        self.assertFalse(capture("<header>"+element+"</header>"))
+        self.assertFalse(capture("<article><header><nav>"+element+"</nav></header></article>"))
         self.assertFalse(capture("<nav>"+element+"</nav>"))
         self.assertFalse(capture("<div hidden>"+element+"</div>"))
         self.assertFalse(capture(element.replace("<a ","<a rel='sponsored' ")))

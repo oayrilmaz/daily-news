@@ -18,10 +18,17 @@ import time
 import unicodedata
 from urllib.parse import urljoin, urlsplit
 
-# Python runs in isolated mode. Load exactly the adjacent checked-in reader.
-spec = importlib.util.spec_from_file_location("ptd_reader", Path(__file__).with_name("ptd_source_pages.py"))
-r = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(r)
+
+# Python runs in isolated mode. Load only the adjacent checked-in helpers.
+def helper(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+r = helper("ptd_source_pages")
+feeds = helper("ptd_feeds")
 
 MAX_ARTICLES = 64
 PER_HOST = 5
@@ -29,7 +36,7 @@ HORIZON = 195
 EXCLUDE = re.compile(r"/(?:login|signin|shop|author|tag|topic|video|videos|podcast|live|liveblog|"
                      r"opinion|analysis|comment|sponsored|advertorial|search|gallery|photos|"
                      r"account|logout|settings|signup|privacy|subscribe|offers|donate|contact|register)(?:/|$)|"
-                     r"\.(?:xml|json|rss|svg|jpeg|jpg|webp|gif|png|mp4|pdf|zip)$", re.I)
+                     r"\.(?:xml|json|rss|atom|svg|jpeg|jpg|webp|gif|png|mp4|pdf|zip)$", re.I)
 STOP = set("""about after against ahead amid among another around back before being behind breaking
 business could down during first following from have into international just last latest live more most
 near news next over people report reports said says season second since some than that their them then
@@ -48,7 +55,9 @@ regional national city police prime leader authority chief office spokesperson s
 press agency court company killed death toll people person injured wound missing update
 breaking said major time area part place month early late former number confirmed announced
 event access service security technology continue highest high lower important issue situation
-million billion percent reuters associated agence afp anadolu xinhua""".split())
+million billion percent reuters associated agence afp anadolu xinhua
+spokesman spokeswoman information detail available further announcement
+release result development reaction decision called added made make based effort""".split())
 
 
 def singular(w):
@@ -69,6 +78,11 @@ def tokens(value):
 
 def specific(terms):
     return {w for w in terms - GENERAL if w.isalpha() and len(w) >= 3}
+
+
+# A holiday can help find another report but is not a shared person or
+# place. Keep separate addresses by different speakers out of the same pair.
+OCCASIONS = tokens("Christmas Easter Thanksgiving Ramadan Passover Diwali Hanukkah")
 
 
 def address(base, href, hosts):
@@ -92,6 +106,13 @@ class Section(r.Article):
         self.base, self.hosts = base, hosts
         self.links, self.capture = {}, None
 
+    def ignore_tag(self, tag):
+        # An article card's own header can contain its only headline link.
+        # Retain the masthead, hidden, navigation and sponsorship exclusions.
+        if tag == "header" and any(t == "article" for t, _, _ in self.stack):
+            return False
+        return super().ignore_tag(tag)
+
     def handle_starttag(self, tag, attrs):
         super().handle_starttag(tag, attrs)
         if tag == "a":
@@ -102,7 +123,7 @@ class Section(r.Article):
                 return
             url = address(self.base, a.get("href"), self.hosts)
             if url:
-                self.capture = (url, [])
+                self.capture = (url, [], a.get("aria-label") or a.get("title") or "")
 
     def handle_data(self, value):
         super().handle_data(value)
@@ -111,9 +132,11 @@ class Section(r.Article):
 
     def handle_endtag(self, tag):
         if tag == "a" and self.capture:
-            url, parts = self.capture
+            url, parts, accessible_name = self.capture
             self.capture = None
-            label = r.tidy(" ".join(parts))
+            # Some visible cards put a heading beside a labelled image link.
+            # Its accessible name is a discovery hint, never article evidence.
+            label = r.tidy(" ".join(parts)) or r.tidy(accessible_name)
             if 20 <= len(label) <= 380 and len(tokens(label)) >= 2:
                 self.links.setdefault(url, label[:200])
         super().handle_endtag(tag)
@@ -145,14 +168,23 @@ class Publisher:
         if time.monotonic() + delay + 8 > self.deadline:
             raise r.Hold("budget")
         time.sleep(delay)
+        if url == self.section and url in feeds.FEEDS:
+            return r.get(self.host, u.path, feed=True)
         return r.get(self.host, u.path)
 
-    def load(self):
+    def load(self, now):
         try:
             if time.monotonic() + 8 > self.deadline:
                 raise r.Hold("budget")
             self.rules = r.get(self.host, "/robots.txt", True)
-            self.links = Section(self.section, self.hosts).leads(self.fetch(self.section))
+            body = self.fetch(self.section)
+            if self.section in feeds.FEEDS:
+                try:
+                    self.links = feeds.leads(body, self.section, self.hosts, now, address)
+                except ValueError as exc:
+                    raise r.Hold("layout") from exc
+            else:
+                self.links = Section(self.section, self.hosts).leads(body)
             self.counts["leads"] = len(self.links)
         except r.Hold as exc:
             self.counts["index_" + exc.args[0]] += 1
@@ -174,7 +206,11 @@ class Publisher:
         except Exception:
             failure = "network"
         self.counts[failure] += 1
-        if failure in {"access_denied", "unsafe_address", "network", "budget"}:
+        # Save remaining reads for other outlets after repeated unusable
+        # layouts. A site refusal still ends access immediately.
+        if (failure in {"access_denied", "unsafe_address", "network", "budget"}
+                or (failure in {"restricted", "layout", "metadata"} and
+                    self.requests == self.counts[failure] == 2)):
             self.stopped = True
         return None
 
@@ -246,8 +282,20 @@ def event_pairs(rows):
         anchors = common & (ha | hb)
         focus = common & (ha | la) & (hb | lb)
         names = common & na & nb
+        if (names and names <= OCCASIONS and
+                (na & (ha | la)) - OCCASIONS and (nb & (hb | lb)) - OCCASIONS):
+            continue
         if (len(common) < 3 or not focus or not anchors or
                 (not names and len(common) < 5)):
+            continue
+        # Require a concrete detail in both accounts, beyond the same
+        # politicians, institutions or cities. For leads with only a name
+        # in common, check for several shared facts later in the text,
+        # including a detail from at least one headline.
+        details = common - names
+        if not (details & focus) and not (details & anchors and len(details) >= 3):
+            continue
+        if len(focus) < 2 and len(common) < 5:
             continue
         score = (3 * min(len(focus), 5) + 2 * min(len(names), 4) +
                  min(len(anchors), 5) + min(len(common), 10))
@@ -367,6 +415,41 @@ def balance_national(pairs, leads, national, reads):
         pair for i, pair in enumerate(pairs[2:], 2) if i not in priority]
 
 
+def issuer_seeds(leads):
+    """Try a few dated releases even if no newsroom uses the agency's title."""
+    if len({p for p, _, _ in leads}) < 2:
+        return []
+    by_site = defaultdict(list)
+    for index, (site, _, _) in enumerate(leads):
+        if site.section in feeds.FEEDS:
+            by_site[site].append(index)
+    # Each issuer gets a turn before a second item from the same feed.
+    return [items[n] for n in range(2) for items in by_site.values() if n < len(items)][:8]
+
+
+def newsroom_seeds(leads, candidates):
+    """Probe one side of a few weak matches. Only the article can confirm them."""
+    paired = {i for a, b in candidates if leads[a][0] is not leads[b][0] for i in (a, b)}
+    hits = defaultdict(list)
+    for i, (site, _, label) in enumerate(leads):
+        if i not in paired and site.section not in feeds.FEEDS:
+            for term in specific(tokens(label)):
+                if len(term) >= 8:
+                    hits[term].append(i)
+    selected = {}
+    for term in sorted(hits, key=lambda t: (len(hits[t]), -len(t), t)):
+        indexes = hits[term]
+        if 2 <= len(indexes) <= 4 and len({leads[i][0] for i in indexes}) >= 2:
+            for i in indexes:
+                site = leads[i][0]
+                if site not in selected:
+                    selected[site] = i
+                    break
+        if len(selected) == 4:
+            break
+    return list(selected.values())
+
+
 def discover(request):
     now = dt.datetime.fromisoformat(request["now"].replace("Z", "+00:00"))
     if now.tzinfo is None:
@@ -389,21 +472,32 @@ def discover(request):
         raise ValueError("Unknown national section")
     reads = Counter()
     with ThreadPoolExecutor(max_workers=5) as pool:
-        list(pool.map(Publisher.load, sites))
+        list(pool.map(lambda site: site.load(now), sites))
         leads = [(p, url, label) for p in sites for url, label in p.links.items() if url not in prior
                  and hashlib.sha256(url.encode()).hexdigest() not in used]
         labels = [label for _, _, label in leads]
+        candidates = overlaps(labels)
+        seeds = issuer_seeds(leads) + newsroom_seeds(leads, candidates)
         # Try an assortment of publishers. Later waves reuse good pages and
         # seek alternatives if an outlet was inaccessible on the first wave.
         while len(checked) < MAX_ARTICLES and time.monotonic() < deadline:
             wave = {}
-            candidates = overlaps(labels, pages)
-            # First read distinct leads from distinct outlets. Only then
-            # use the remaining space for alternative accounts.
+            # Spend a bounded share of the same 64 reads on initial pages.
+            # A follow-up can use the verified text to find a matching story
+            # on a different index even if the original labels had no overlap.
+            for i in seeds:
+                site = leads[i][0]
+                if (i not in checked and site not in wave and not site.stopped and
+                        site.requests < PER_HOST and len(checked) + len(wave) < MAX_ARTICLES):
+                    wave[site] = i
+                    if len(wave) >= 4:
+                        break
+
             def priority(pair):
-                i, j = pair
-                same = leads[i][0] is leads[j][0]
-                return (same, sum(k in pages for k in pair))
+                if any(i in pages and i in seeds for i in pair):
+                    return -1
+                return sum(i in pages for i in pair)
+
             reserve = third_accounts(leads, pages, checked, candidates)
             usable = [(a,b) for a,b in candidates if leads[a][0] is not leads[b][0]
                       and any(i not in checked for i in (a,b))
@@ -431,6 +525,7 @@ def discover(request):
             if not wave:
                 break
             jobs = {i: pool.submit(p.read, leads[i][1], now) for p, i in wave.items()}
+            before = len(pages)
             for i, job in jobs.items():
                 checked.add(i)
                 if code := national.get(leads[i][0].section):
@@ -438,6 +533,8 @@ def discover(request):
                 page = job.result()
                 if page:
                     pages[i] = page
+            if len(pages) > before and len(checked) < MAX_ARTICLES:
+                candidates = overlaps(labels, pages)
     rows = list(pages.values())
     pairs = event_pairs(rows)
     # Keep failed reads out of an immediate recovery too. Only the caller's
