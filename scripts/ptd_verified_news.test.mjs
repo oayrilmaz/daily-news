@@ -1228,7 +1228,7 @@ test('review twelve distinct drafts before applying the eight-story publication 
   assert.equal((readFileSync(join(dir,'sitemap-ptd-news.xml'),'utf8').match(/<loc>/g)||[]).length,8);
 });
 
-import {targetedResearch} from './ptd_verified_news.mjs';
+import {targetedResearch,leadFirst} from './ptd_verified_news.mjs';
 
 test('event-first research uses a separate direct evidence review and never publishes source links',async t=>{
   const dir=root(t),calls=[];
@@ -1304,4 +1304,57 @@ test('a failed supplement keeps a targeted primary approval and its original tim
   assert.deepEqual(calls,['ptd_research','ptd_review_from_sources']);
 });
 
+test('lead-first rejects inaccessible evidence before paying for drafting',async t=>{
+  const dir=root(t),calls=[];
+  const ask=async(_system,_input,_schema,name)=>{
+    calls.push(name);
+    return {value:{pairs:[{sources:draft.sources}]},seen};
+  };
+  await assert.rejects(leadFirst(dir,now,ask,xs=>xs.map(x=>({url:x.url,status:'robots_denied'}))),/No readable independent candidate pair/);
+  assert.deepEqual(calls,['ptd_research']);
+  assert(!existsSync(join(dir,'data/ptd-ai-news.json')));
+});
+test('lead-first writes only from directly checked pages and then independently reviews',async t=>{
+  const dir=root(t),calls=[];
+  const ask=async(_system,input,_schema,name)=>{
+    calls.push(name);
+    if(name==='ptd_research')return {value:{pairs:[{sources:draft.sources}]},seen};
+    if(name==='ptd_write_from_sources'){
+      assert.equal(input.pages.length,2);
+      assert(input.pages.every(p=>p.passages.length>=2));
+      return {value:{decisions:{P1_P2:'drafted'},stories:[directDraft]}};
+    }
+    assert.equal(name,'ptd_review_from_sources');
+    return {value:{reviews:[decide(input.drafts[0],'verified')]},seen:new Map()};
+  };
+  const result=await leadFirst(dir,now,ask,xs=>receipts(xs).map(p=>({...p,wires:[]})));
+  assert.equal(result.added.length,1);
+  assert.deepEqual(calls,['ptd_research','ptd_write_from_sources','ptd_review_from_sources']);
+});
+test('lead-first primary retries fresh sources if all drafts fail validation and two calls remain',async t=>{
+  const dir=root(t),calls=[];
+  const primary=(r,n,ask,_collect,stats,backup,history)=>
+    leadFirst(r,n,ask,xs=>receipts(xs).map(p=>({...p,wires:[]})),stats,backup,history);
+  const ask=async(_s,input,_f,name)=>{
+    calls.push(name);
+    assert(calls.length<=4);
+    if(name==='ptd_research')return {value:{pairs:[{sources:draft.sources}]},seen};
+    if(name==='ptd_write_from_sources'){
+      const story=calls.length===2?{...directDraft,title:''}:directDraft;
+      return {value:{decisions:{P1_P2:'drafted'},stories:[story]}};
+    }
+    assert.equal(name,'ptd_review_from_sources');
+    return {value:{reviews:[decide(input.drafts[0],'verified')]},seen:new Map()};
+  };
+  ask.remaining=()=>4-calls.length;
+  const collect=req=>{
+    const report=currentReport();
+    for(const p of report.pages)p.section=req.sections.find(s=>new URL(s).host===new URL(p.url).host);
+    report.sites=[];
+    return report;
+  };
+  const result=await scheduledPrimary({root:dir,clock:()=>now,ask,collect,primary});
+  assert.equal(result.added.length,1);
+  assert.deepEqual(calls,['ptd_research','ptd_write_from_sources','ptd_write_from_sources','ptd_review_from_sources']);
+});
 import './ptd_world.test.mjs';
