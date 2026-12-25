@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
-from ptd_slot import choose, recovery_available, job_log, UTC, dt
+from ptd_slot import choose, recovery_available, job_log, UTC, dt, skipped_note
 
 
 DESK_EDITIONS = {
@@ -151,6 +151,9 @@ def check_slots():
     def row(n,hour,state='completed'):
         return dict(id=n,event='schedule',status=state,head_branch='main',run_attempt=1,
                     created_at=f'2026-12-21T{hour:02d}:15:00Z')
+    assert 'No new article' in skipped_note(now, ['2026-12-21T07:59:59Z'])
+    assert 'No new article' in skipped_note(now, ['2026-12-21T12:18:00Z'])
+    assert '1 reviewed article' in skipped_note(now, ['2026-12-21T08:00:00Z'])
     current=row(200,12,'in_progress')
     assert choose([current,row(100,6)],200,now)
     assert not choose([current,row(170,9)],200,now)

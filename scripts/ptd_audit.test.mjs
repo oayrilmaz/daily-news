@@ -61,3 +61,41 @@ test('zero usable sources and a YouTube interruption preserve both previous feed
  await assert.rejects(refresh(root),/Incomplete YouTube/);
  assert.deepEqual(saved(),before);audit(root);
 });
+
+import {verifyDelivery,addedStories,confirm} from './ptd_delivery.mjs';
+
+test('a successful commit requires new unmodified records and every new article to be publicly readable',async t=>{
+  const {news,n}=example(t);
+  const later={...n,id:'c'.repeat(24),share:'/ai-news/'+'c'.repeat(24)+'.html',published_at:'2026-12-25T00:20:00.000Z'};
+  const feed={...news,items:[later,n]};
+  assert.deepEqual(addedStories(news,feed),[later]);
+  assert.throws(()=>addedStories(news,news));
+  assert.throws(()=>addedStories(news,{...feed,items:[later,{...n,title:'Overwritten'}]}));
+  const read=async path=>path==='/data/ptd-ai-news.json'?JSON.stringify(feed):article(path===later.share?later:n);
+  const check=await verifyDelivery([later,n],{read,now:Date.parse('2026-12-25T19:00:00Z')});
+  assert.equal(check.verified,2);
+  const onlyLater=async path=>path==='/data/ptd-ai-news.json'?JSON.stringify({...news,items:[later]}):article(later);
+  const local=at=>verifyDelivery([later],{read:onlyLater,now:Date.parse(at)});
+  assert.equal((await local('2026-12-25T04:59:59Z')).today,1);
+  assert.equal((await local('2026-12-25T05:00:00Z')).today,0);
+  for(const bad of [()=>'OK',()=>article(n),()=>article(later).replace(later.title+'<','Other<')]){
+    await assert.rejects(verifyDelivery([later],{read:path=>path===later.share?bad():read(path)}));
+  }
+  await assert.rejects(verifyDelivery([later],{read:()=>JSON.stringify(news)}));
+  await assert.rejects(verifyDelivery([],{read}));
+});
+
+test('stale public responses permit bounded read-only retries without treating an old page as new',async t=>{
+  const {news,n}=example(t);
+  const waits=[];
+  let attempts=0;
+  const result=await confirm([n],{wait:ms=>waits.push(ms),delays:[0,10,20],read:path=>{
+    if(path===n.share)return article(n);
+    if(++attempts<3)return 'Unavailable';
+    return JSON.stringify(news);
+  }});
+  assert.equal(result.verified,1);
+  assert.deepEqual(waits,[10,20]);
+  await assert.rejects(confirm([n],{read:()=>'<private>',delays:[0]}),
+    e=>/Public confirmation failed/.test(e.message)&&!e.message.includes('private'));
+});

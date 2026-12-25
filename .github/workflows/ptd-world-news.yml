@@ -59,7 +59,7 @@ jobs:
           git commit -m 'Publish source-reviewed PTD Today AI news'
           for attempt in 1 2 3; do
             if git push origin HEAD:main; then
-              echo "Published $count original PTD Today news briefs." >> "$GITHUB_STEP_SUMMARY"
+              echo "Committed $count original PTD Today news briefs. Public confirmation pending." >> "$GITHUB_STEP_SUMMARY"
               echo 'changed=true' >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -75,6 +75,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent
 
+      - name: Verify delivery on ptdtoday.com
+        if: steps.publish.outputs.changed == 'true'
+        timeout-minutes: 5
+        run: node scripts/ptd_delivery.mjs --new
+
       - name: Explain a held edition
         if: failure()
-        run: echo "Publishing stopped. Check the failed step. A failed editorial review leaves the previous edition in place. A Pages failure can occur after a successful commit." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "Check the failed step. A held edition leaves earlier stories in place. A build or delivery failure can follow a successful commit. Check the public feed before retrying." >> "$GITHUB_STEP_SUMMARY"

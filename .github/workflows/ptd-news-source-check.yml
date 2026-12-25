@@ -40,6 +40,9 @@ jobs:
           fi
       # Only an explicitly named same-repository branch opts in. This step
       # receives no tokens, model credentials or repository write permission.
+      - name: Confirm the latest existing article on the public site
+        if: startsWith(github.head_ref, 'ptd-live-')
+        run: node scripts/ptd_delivery.mjs --current
       - name: Check live publisher access and event matching without AI or publishing
         if: startsWith(github.head_ref, 'ptd-live-')
         run: node scripts/ptd_verified_news.mjs --check-sources

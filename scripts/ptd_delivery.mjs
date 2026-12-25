@@ -1,0 +1,86 @@
+// Verify what a public reader can fetch. This never calls a model, rebuilds
+// the site, changes a publication date or writes to a news feed.
+import {execFileSync} from 'node:child_process';
+import {readFileSync,appendFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {setTimeout as sleep} from 'node:timers/promises';
+import {isDeepStrictEqual} from 'node:util';
+import {isOriginal,edition} from './ptd_original.mjs';
+import {page} from './ptd_verified_news.mjs';
+
+const origin='https://ptdtoday.com',file='data/ptd-ai-news.json';
+const eastern=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',dateStyle:'short'});
+const day=instant=>eastern.format(new Date(instant));
+const valid=feed=>feed?.version===1&&feed.public_only===true&&feed.edition===edition&&
+  Array.isArray(feed.items)&&feed.items.length>0&&feed.items.every(isOriginal)&&
+  new Set(feed.items.map(x=>x.id)).size===feed.items.length;
+
+export function addedStories(before,after){
+  if(!valid(before)||!valid(after))throw Error('Invalid local edition.');
+  const count=after.items.length-before.items.length;
+  if(count<1||count>8||!isDeepStrictEqual(after.items.slice(count),before.items))
+    throw Error('Expected an append-only edition with new story IDs.');
+  return after.items.slice(0,count);
+}
+
+async function download(path){
+  const r=await fetch(origin+path,{redirect:'error',cache:'no-store',credentials:'omit',
+    signal:AbortSignal.timeout(8500)});
+  if(!r.ok)throw Error('Public response unavailable.');
+  const chunks=[];
+  let bytes=0;
+  for await(const chunk of r.body){
+    bytes+=chunk.length;
+    if(bytes>8000000)throw Error('Public response too large.');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+export async function verifyDelivery(expected,{read=download,now=Date.now()}={}){
+  if(!expected.length||!expected.every(isOriginal))throw Error('Invalid expected stories.');
+  const feed=JSON.parse(await read('/'+file));
+  if(!valid(feed))throw Error('Invalid live feed.');
+  const byId=new Map(feed.items.map(x=>[x.id,x]));
+  if(expected.some(x=>!isDeepStrictEqual(byId.get(x.id),x)))throw Error('Live feed is missing the approved edition.');
+  await Promise.all(expected.map(async item=>{
+    const actual=await read(item.share), html=page(item);
+    // Ignore CDN additions outside the story. A 200 response, redirect to
+    // the homepage or article title alone does not establish delivery.
+    const body=html.match(/<article>[\s\S]*?<\/article>/)?.[0];
+    if(!body||!actual.includes(body)||!actual.includes('<meta name="ptd-article-id" content="'+item.share+'">'))
+      throw Error('Public article does not match approved story.');
+  }));
+  const today=day(now);
+  return {verified:expected.length,today:feed.items.filter(x=>day(x.published_at)===today).length,date:today};
+}
+
+export async function confirm(expected,{read=download,wait=sleep,delays=[0,5000,10000,20000,30000,30000,30000]}={}){
+  for(const delay of delays){
+    if(delay)await wait(delay);
+    try{return await verifyDelivery(expected,{read});}
+    catch{/* Never echo response text into Actions logs. */}
+  }
+  throw Error('Public confirmation failed. Check the feed and article pages before any retry.');
+}
+
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+  const current=process.argv[2]==='--current';
+  try{
+    if(process.argv.length!==3||(!current&&process.argv[2]!=='--new'))throw Error();
+    const local=JSON.parse(readFileSync(file,'utf8'));
+    const expected=current?local.items.slice(0,1):addedStories(JSON.parse(execFileSync('git',
+      ['show','HEAD^:'+file],{encoding:'utf8',maxBuffer:8000000})),local);
+    const result=await confirm(expected,current?{delays:[0,5000,10000]}:{});
+    const note='Verified '+result.verified+(current?' existing':' newly published')+
+      ' article page(s) and exact feed records on ptdtoday.com. '+
+      result.today+' reviewed article(s) dated '+result.date+' Eastern in the public feed.';
+    console.log(note);
+    if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,note+'\n');
+  }catch{
+    console.log('::error title=PTD Today delivery::'+(current?'Public baseline unavailable.':
+      'Changes were committed but the new public feed or article pages could not be confirmed. Check Pages before retrying.'));
+    process.exitCode=1;
+  }
+}

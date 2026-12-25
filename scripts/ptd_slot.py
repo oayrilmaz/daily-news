@@ -89,6 +89,15 @@ def job_log(api, job_id):
         timeout=30)
 
 
+def skipped_note(now, published):
+    utc = now.astimezone(UTC)
+    start = utc.replace(hour=utc.hour // 8 * 8, minute=0, second=0, microsecond=0)
+    count = sum(start <= instant(t) <= utc for t in published)
+    if count:
+        return f"Skipped. {count} reviewed article(s) already recorded in this window. No AI call."
+    return "Skipped. No new article recorded in this window. The attempt was exhausted, superseded or expired. No AI call."
+
+
 def main():
     mode = "manual"
     if os.environ["GITHUB_EVENT_NAME"] == "schedule":
@@ -105,7 +114,8 @@ def main():
         history = get("/workflows/ptd-world-news.yml/runs?branch=main&event=schedule&per_page=100")
         previous = get(f"/runs/{run_id}/attempts/1") if attempt == 2 else None
         feed = json.loads(Path("data/ptd-ai-news.json").read_text(encoding="utf-8"))
-        mode = choose(history["workflow_runs"], run_id, dt.datetime.now(UTC),
+        now = dt.datetime.now(UTC)
+        mode = choose(history["workflow_runs"], run_id, now,
                       published=(x["published_at"] for x in feed["items"]),
                       attempt=attempt, previous=previous,
                       available=lambda first: recovery_available(first, get, log))
@@ -115,7 +125,9 @@ def main():
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
             print("PTD_NEWS_PRIMARY=1" if mode == "primary" else "PTD_NEWS_BACKUP=1", file=f)
     note = ("News publishing attempt — " + mode + "." if mode else
-            "Window already covered, exhausted or expired. No additional AI call.")
+            skipped_note(now, (x["published_at"] for x in feed["items"])))
+    if note.startswith("Skipped. No new article"):
+        print("::warning title=PTD Today did not publish in this window::" + note)
     print(note)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
         print(note, file=f)
