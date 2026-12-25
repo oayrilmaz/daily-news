@@ -74,7 +74,10 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(len(info["lines"]), 2)
         self.assertIn("public library", info["lines"][0])
         self.assertIn("fiction & science", info["lines"][0])
-        self.assertEqual(set(info), {"status", "url", "heading", "lines", "date"})
+        self.assertEqual(set(info), {"status", "url", "heading", "lines", "date", "wires"})
+        self.assertEqual(info["wires"], [])
+        syndicated = PAGE.replace("</article>", "<p>Reporting by Reuters.</p></article>")
+        self.assertEqual(r.extract(syndicated, URL, DAY)["wires"], ["Reuters"])
 
     def test_canonical_identity(self):
         with self.assertRaisesRegex(r.Hold, "canonical_mismatch"):

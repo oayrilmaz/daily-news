@@ -377,15 +377,15 @@ def extract(html, url, date, *, as_of=None):
     if any(len(s) < 45 for s in lines) or sum(map(len, lines)) < 200:
         raise Hold("layout")
     row = {"url": url, "status": "read", "date": date, "heading": doc.heading, "lines": lines}
-    if as_of is not None:
-        # A short credit at the end is often omitted from the longer
-        # editorial paragraphs. Look for it before throwing the rest away.
-        credit_text = tidy(" ".join([
-            " ".join(doc.visible)[:1800], lines[0], *doc.credits,
-            *(s for s in doc.visible if len(s.strip()) <= 100 or ATTRIBUTION.search(s)),
-            *(m[1] for s in doc.visible if (m := re.search(r"\(([^()]{2,36})\)\s*[.]?\s*$", s[-80:])))
-        ]))
-        row["wires"] = sorted(label for label, pattern in AGENCIES.items() if pattern.search(credit_text))
+    # Preserve wire credits for both discovery and exact-URL review.
+    # A short credit at the end is often omitted from the longer
+    # editorial paragraphs. Look for it before throwing the rest away.
+    credit_text = tidy(" ".join([
+        " ".join(doc.visible)[:1800], lines[0], *doc.credits,
+        *(s for s in doc.visible if len(s.strip()) <= 100 or ATTRIBUTION.search(s)),
+        *(m[1] for s in doc.visible if (m := re.search(r"\(([^()]{2,36})\)\s*[.]?\s*$", s[-80:])))
+    ]))
+    row["wires"] = sorted(label for label, pattern in AGENCIES.items() if pattern.search(credit_text))
     return row
 
 

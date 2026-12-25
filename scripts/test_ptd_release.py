@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
-from ptd_slot import choose, recovery_available, UTC, dt
+from ptd_slot import choose, recovery_available, job_log, UTC, dt
 
 
 DESK_EDITIONS = {
@@ -199,8 +199,20 @@ def check_slots():
         assert job_id==333
         return stamp+token+b'\r\n'
     assert recovery_available(170,get,log)
+    from unittest.mock import patch
+    with patch('ptd_slot.subprocess.check_output', return_value=stamp+token+b'\r\n') as capture:
+        assert recovery_available(170,get,lambda ident:job_log('repos/example/news/actions', ident))
+        capture.assert_called_once_with(['gh','api','--allow-escape-sequences',
+                                        'repos/example/news/actions/jobs/333/logs'], timeout=30)
     for invalid in (b'',token,stamp+b'# '+token,stamp+token+b' extra',stamp+b'not authorized'):
         assert not recovery_available(170,get,lambda _:invalid)
+    import subprocess
+    def denied(_):
+        raise subprocess.CalledProcessError(1,['gh','api','logs'])
+    def timed_out(_):
+        raise subprocess.TimeoutExpired(['gh','api','logs'],30)
+    assert not recovery_available(170,get,denied)
+    assert not recovery_available(170,get,timed_out)
     step['conclusion']='skipped'
     assert recovery_available(170,get,None)
     step['conclusion']='success'
