@@ -23,6 +23,9 @@ HEADERS = {"User-Agent": BOT + "/1.0 (+https://ptdtoday.com/support.html)",
 CTX = ssl.create_default_context()
 MAX_HTML = 2_500_000
 MAX_ROBOTS = 550_000
+MAX_FEED = 1_000_000
+HTML_TYPES = ("text/html", "application/xhtml+xml")
+FEED_TYPES = ("application/rss+xml", "application/atom+xml", "application/xml", "text/xml")
 NO_USE = re.compile(r"\b(?:noai|noindex|nosnippet|noarchive|nocache|notranslate|none)\b|max-snippet\s*:\s*\d", re.I)
 
 
@@ -74,10 +77,11 @@ class PublicHTTPS(http.client.HTTPSConnection):
             raise
 
 
-def get(host, path, robots=False):
+def get(host, path, robots=False, *, feed=False):
+    types = FEED_TYPES if feed else HTML_TYPES
     conn = PublicHTTPS(host, timeout=7, context=CTX)
     try:
-        conn.request("GET", path, headers={**HEADERS, "Accept": "text/plain" if robots else "text/html, application/xhtml+xml"})
+        conn.request("GET", path, headers={**HEADERS, "Accept": "text/plain" if robots else ", ".join(types)})
         r = conn.getresponse()
         if robots and r.status in (404, 410):
             return ""
@@ -94,7 +98,7 @@ def get(host, path, robots=False):
             if content_type not in ("text/plain", "text/robots", "application/octet-stream"):
                 raise Hold("robots_unknown")
         else:
-            if content_type not in ("text/html", "application/xhtml+xml"):
+            if content_type not in types:
                 raise Hold("not_html")
             if (NO_USE.search(" ".join(r.headers.get_all("X-Robots-Tag", []))) or
                     r.headers.get("TDM-Reservation", "").strip() == "1" or
@@ -102,7 +106,7 @@ def get(host, path, robots=False):
                 raise Hold("restricted")
         if r.headers.get("Content-Encoding", "identity").lower() != "identity":
             raise Hold("encoding")
-        limit = MAX_ROBOTS if robots else MAX_HTML
+        limit = MAX_ROBOTS if robots else MAX_FEED if feed else MAX_HTML
         body = r.read(limit + 1)
         if len(body) > limit:
             raise Hold("too_large")
@@ -183,8 +187,11 @@ GATED = re.compile(r"(?:subscribe|sign in|log in|register|become a subscriber) (
 # Only fixed agency labels cross the reader boundary. Attribution is a
 # reason to reject a pair, never evidence that two accounts are independent.
 AGENCIES = {
+    "Yonhap": re.compile(r"\bYonhap\b", re.I),
+    "AAP": re.compile(r"\b(?:AAP|Australian Associated Press)\b", re.I),
+    "Canadian Press": re.compile(r"\bCanadian Press\b", re.I),
     "Reuters": re.compile(r"\breuters\b", re.I),
-    "AP": re.compile(r"\bA\.?P\b|\bassociated press\b", re.I),
+    "AP": re.compile(r"\bA\.?P\b|(?<!Australian )\bassociated press\b", re.I),
     "AFP": re.compile(r"\bAFP\b|\bagence france[ –-]presse\b", re.I),
     "Xinhua": re.compile(r"\bxinhua\b", re.I),
     "Anadolu": re.compile(r"\banadolu\b", re.I),
@@ -205,13 +212,19 @@ def credit_names(value):
 
 
 class Article(HTMLParser):
-    def __init__(self):
+    def __init__(self, url=""):
         super().__init__(convert_charrefs=True)
+        self.fed_release = bool(re.fullmatch(
+            r"https://www\.federalreserve\.gov/newsevents/pressreleases/[a-z]+\d{8}[a-z0-9]+\.htm", url))
         self.stack, self.p, self.h, self.jsonld = [], None, None, None
         self.heading, self.canonical, self.dates, self.lines = "", "", [], []
         self.visible, self.restricted, self.og_heading = [], False, ""
+        self.heading_start, self.heading_end = None, None
         self.date_label, self.visible_dates = None, []
         self.credits, self.credit_depth, self.credit_parts = [], None, []
+
+    def ignore_tag(self, tag):
+        return tag in IGNORE
 
     def handle_starttag(self, tag, attrs):
         a = {k: v or "" for k, v in attrs}
@@ -239,12 +252,13 @@ class Article(HTMLParser):
                 self.p.append(" ")
             return
         markers = " ".join([a.get("id", ""), a.get("class", ""), a.get("role", "")])
-        skip = bool((self.stack and self.stack[-1][1]) or tag in IGNORE or "hidden" in a or
+        skip = bool((self.stack and self.stack[-1][1]) or self.ignore_tag(tag) or "hidden" in a or
                     a.get("aria-hidden") == "true" or JUNK.search(markers) or
                     re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", a.get("style", ""), re.I))
         if len(self.stack) > 180:
             raise Hold("layout")
         article_body = (a.get("itemprop", "").lower() == "articlebody" or
+                        (self.fed_release and a.get("id") == "article") or
                         re.search(r"(?:^| )(?:sf-detail-body|article-body|article__body|post-content|story-body|entry-content)(?:$| )", markers, re.I))
         rank = 2 if tag == "article" or article_body else 1 if tag == "main" or a.get("role") == "main" else 0
         self.stack.append((tag, skip, rank))
@@ -258,13 +272,15 @@ class Article(HTMLParser):
             self.credit_depth, self.credit_parts = len(self.stack), []
         if (not skip and tag in ("span", "div", "time") and
                 re.search(r"(?:^| )(?:timestamp|published-date|date-published|publication-date|article-date|published|pub-date)(?:$| )", markers, re.I)):
-            self.date_label = (len(self.stack), [])
-            if tag == "time" and a.get("datetime"):
-                self.visible_dates.append(a["datetime"])
+            stamp = a.get("datetime") if tag == "time" else None
+            self.date_label = (len(self.stack), [], stamp)
+            if stamp:
+                self.visible_dates.append(stamp)
         if not skip and tag == "p":
             self.p = []
-        if not skip and tag == "h1" and not self.heading:
+        if not skip and not self.heading and (tag == "h1" or (self.fed_release and tag == "h3")):
             self.h = []
+            self.heading_start = len(self.visible)
 
     def handle_data(self, s):
         if self.jsonld is not None:
@@ -299,8 +315,9 @@ class Article(HTMLParser):
             except (ValueError, RecursionError):
                 pass
             self.jsonld = None
-        if tag == "h1" and self.h is not None:
+        if tag in ("h1", "h3") and self.h is not None:
             self.heading = tidy("".join(self.h))[:300]
+            self.heading_end = len(self.visible)
             self.h = None
         if tag == "p" and self.p is not None:
             s = tidy("".join(self.p))
@@ -317,7 +334,11 @@ class Article(HTMLParser):
                     label = tidy("".join(self.date_label[1]))
                     for fmt in ("%d %B %Y", "%B %d, %Y", "%b %d, %Y", "%d %b %Y", "%Y-%m-%d"):
                         try:
-                            self.visible_dates.append(dt.datetime.strptime(label, fmt).date().isoformat())
+                            day = dt.datetime.strptime(label, fmt).date().isoformat()
+                            # A local display of the same instant must not
+                            # erase its eligible UTC day at midnight.
+                            if day not in dates_for(self.date_label[2]):
+                                self.visible_dates.append(day)
                             break
                         except ValueError:
                             continue
@@ -326,8 +347,50 @@ class Article(HTMLParser):
                 break
 
 
+ISSUER_PATHS = (
+    "https://www.sec.gov/newsroom/press-releases/",
+    "https://www150.statcan.gc.ca/n1/daily-quotidien/",
+    "https://www.jpl.nasa.gov/news/",
+    "https://www.ecb.europa.eu/press/pr/",
+)
+
+
+def issuer_dateline(url, doc):
+    """Recognize visible release datelines next to the title on specific issuer pages."""
+    if not doc.heading or not (doc.fed_release or url.startswith(ISSUER_PATHS)):
+        return None
+    # Look at separate visible labels, never a date embedded in a sentence,
+    # inferred from a URL, or supplied by an XML feed.
+    labels = doc.visible[doc.heading_end:doc.heading_end+40]
+    after = [s for text in labels if (s := tidy(text))][:11]
+    if not after:
+        return None
+    if doc.fed_release:
+        before = doc.visible[max(0, doc.heading_start-6):doc.heading_start]
+        previous = next((tidy(s) for s in reversed(before) if s.strip()), "")
+        match = re.fullmatch(r"([A-Za-z]+ \d{1,2}, \d{4})", previous)
+    elif url.startswith("https://www.sec.gov/newsroom/press-releases/"):
+        match = re.match(r"For Immediate Release \d{4}-\d+ Washington D\.C\., ([A-Za-z]+\.? \d{1,2}, \d{4}) [—–-]",
+                         " ".join(after))
+    elif url.startswith("https://www150.statcan.gc.ca/n1/daily-quotidien/"):
+        match = re.search(r"(?:^|\n)Released:\s*(\d{4}-\d\d-\d\d)(?:\n|$)", "\n".join(after))
+    elif url.startswith("https://www.jpl.nasa.gov/news/"):
+        match = re.fullmatch(r"([A-Za-z]+\.? \d{1,2}, \d{4})", after[0])
+    elif url.startswith("https://www.ecb.europa.eu/press/pr/"):
+        match = re.fullmatch(r"(\d{1,2} [A-Za-z]+ \d{4})", after[0])
+    else:
+        return None
+    if match:
+        for fmt in ("%Y-%m-%d", "%d %B %Y", "%b %d, %Y", "%B %d, %Y"):
+            try:
+                return dt.datetime.strptime(match[1].replace(".", ""), fmt).date().isoformat()
+            except ValueError:
+                continue
+    return None
+
+
 def extract(html, url, date, *, as_of=None):
-    doc = Article()
+    doc = Article(url)
     doc.feed(html)
     doc.close()
     if doc.restricted or GATED.search(tidy(" ".join(doc.visible))):
@@ -339,6 +402,8 @@ def extract(html, url, date, *, as_of=None):
     dates = [v for raw in doc.dates if (v := dates_for(raw))]
     if not dates:
         dates = [v for raw in doc.visible_dates if (v := dates_for(raw))]
+    if issued := issuer_dateline(url, doc):
+        dates.append({issued})
     # Discovery obtains publication dates from the publisher. Never infer a
     # date from a URL, section timestamp, a model or the current time.
     if as_of is not None:
@@ -350,7 +415,7 @@ def extract(html, url, date, *, as_of=None):
         eligible = [d for d in common if 0 <= (as_of.date() - dt.date.fromisoformat(d)).days <= 4]
         if not eligible:
             raise Hold("outside_window")
-        for value in doc.dates:
+        for value in doc.dates + doc.visible_dates:
             if dates_for(value):
                 moment = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
                 if moment.tzinfo and moment > as_of:

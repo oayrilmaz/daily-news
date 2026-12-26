@@ -159,6 +159,9 @@ test('Python reader and access-policy fixtures offline',()=>{
   const report=execFileSync(program,[...prefix,'-I','-B',testFile],{
     encoding:'utf8',timeout:15000,env:{PATH:process.env.PATH,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{})}});
   assert.match(report,/page fixtures passed/);
+  execFileSync(program,[...prefix,'-I','-B',fileURLToPath(new URL('./test_ptd_feeds.py',import.meta.url))],{
+    timeout:15000,stdio:'pipe',env:{PATH:process.env.PATH,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{})}});
+
 });
 test('real child process rejects unknown hosts without making a request',()=>{
   const results=fetchSourcePages([{url:'https://not-a-publisher.invalid/admin',published:'2026-12-19'}]);
@@ -283,7 +286,7 @@ test('replay of the screenshot counts with no new page proof is still rejected, 
   assert.equal(readFileSync(f,'utf8'),previous);assert(!existsSync(join(r,'ai-news')));
 });
 
-import {generate as publish, scheduledPrimary, sectionsFor, sectionPlan, selectEdition, productionRequests} from './ptd_verified_news.mjs';
+import {generate as publish, runEdition, checkSources, scheduledPrimary, sectionsFor, sectionPlan, selectEdition, productionRequests} from './ptd_verified_news.mjs';
 
 // These exercise the live entry point with no network. The Python fixture
 // drives the real parser, robot policies, matching and publisher reader.
@@ -310,7 +313,7 @@ test('all rotations and recovery use approved hosts, one section per publisher',
     for(const s of sites){
       const u=new URL(s);
       assert.equal(u.protocol,'https:');
-      assert(DOMAINS.includes(u.hostname.replace(/^www\./,''))||u.hostname==='news.un.org'&&DOMAINS.includes('un.org'));
+      assert(DOMAINS.some(d=>u.hostname===d||u.hostname.endsWith('.'+d)));
       assert(!u.username&&!u.port&&!u.search&&!u.hash);
     }
   }
@@ -1109,7 +1112,7 @@ test('two approvals permit a supplement up to eight, while three finish the edit
         assert(!req.sections.includes('https://www.fifa.com/en/news'));
         assert(!req.sections.includes('https://globalnews.ca/money/'));
         assert(req.sections.includes('https://www.bls.gov/bls/newsrels.htm'));
-        assert(req.sections.includes('https://www.sec.gov/newsroom/press-releases'));
+        assert(req.sections.includes('https://www.sec.gov/news/pressreleases.rss'));
         assert(req.sections.includes('https://techcrunch.com/category/artificial-intelligence/'));
         assert.equal(new Set(req.sections.map(s=>new URL(s).host)).size,req.sections.length);
         assert(!existsSync(join(dir,'data/ptd-ai-news.json')));
@@ -1358,3 +1361,111 @@ test('lead-first primary retries fresh sources if all drafts fail validation and
   assert.deepEqual(calls,['ptd_research','ptd_write_from_sources','ptd_write_from_sources','ptd_review_from_sources']);
 });
 import './ptd_world.test.mjs';
+
+test('every production mode checks readable pairs before spending anything, including a delayed retry',async t=>{
+  for(const options of [{},{preview:true},{backup:true}]){
+    const dir=root(t),attempts=[],unused=[];
+    const collect=req=>{
+      attempts.push(req.sections);
+      return {sites:[],checked:0,attempted_keys:[],pages:[],pairs:[]};
+    };
+    let calls=0;
+    await assert.rejects(runEdition({...options,root:dir,clock:()=>now,collect,
+      ask:()=>{calls++;throw Error('unexpected request');},onUnused:()=>unused.push(true)}),/No usable pair/);
+    assert.equal(calls,0);
+    assert.equal(attempts.length,options.preview||options.backup?1:2);
+    assert.deepEqual(attempts[0],sectionsFor(now,!!options.backup));
+    assert.equal(unused.length,attempts.length===2?1:0);
+    assert(!existsSync(join(dir,'data')));
+  }
+});
+
+test('the source-only diagnostic checks alternate desks, excludes previously read URLs and writes nothing',async t=>{
+  const dir=root(t),scans=[];
+  mockApi(t,()=>assert.fail('never spend on diagnostics'));
+  const stats=await checkSources({root:dir,now,collect:req=>{
+    scans.push(req);
+    if(scans.length===1)return {...currentReport(),pairs:[]};
+    assert.deepEqual(new Set(req.exclude_keys),new Set(currentReport().attempted_keys));
+    assert(!req.sections.some(s=>new URL(s).host==='www.dawn.com'));
+    return {sites:[],checked:0,attempted_keys:[],pages:[],pairs:[]};
+  }});
+  assert.deepEqual(stats.map(s=>s.pairs),[0,0]);
+  assert(!existsSync(join(dir,'data')));
+  assert(!existsSync(join(dir,'ai-news')));
+});
+
+test('a structurally invalid first batch recovers with fresh sources through the actual production route',async t=>{
+  const dir=root(t),steps=[];
+  let passes=0;
+  const collect=req=>{
+    passes++;
+    steps.push('read');
+    const report=currentReport();
+    if(passes===2){
+      for(const p of report.pages){
+        assert(req.exclude_keys.includes(sourceKey(p.url)));
+        p.section=req.sections.find(s=>new URL(s).host===new URL(p.url).host);
+        p.url=p.url.replace('library-saturday','library-confirmed');
+      }
+      report.sites=[];
+      report.attempted_keys=report.pages.map(p=>sourceKey(p.url));
+      report.checked=report.pages.length;
+    }
+    return report;
+  };
+  mockApi(t,body=>{
+    assert.equal(body.tools,undefined);
+    const name=body.text.format.name;
+    steps.push(name);
+    if(name==='ptd_write_from_sources'){
+      const story=passes===1?{...directDraft,title:'Bad'}:directDraft;
+      return completed({decisions:{P1_P2:'drafted'},stories:[story]},[]);
+    }
+    assert.equal(name,'ptd_review_from_sources');
+    return completed({reviews:[passageApproval]},[]);
+  });
+  const result=await runEdition({root:dir,clock:()=>now,collect});
+  assert.deepEqual(steps,['read','ptd_write_from_sources','read','ptd_write_from_sources','ptd_review_from_sources']);
+  assert.equal(result.added.length,1);
+  const feed=JSON.parse(readFileSync(join(dir,'data/ptd-ai-news.json')));
+  assert.equal(feed.verified_runs_today,1);
+  assert.equal(feed.items[0].title,directDraft.title);
+  assert(readFileSync(join(dir,feed.items[0].share),'utf8').includes(directDraft.title));
+  assert(readFileSync(join(dir,'sitemap-ptd-news.xml'),'utf8').includes(feed.items[0].share));
+});
+
+test('if a window ends during discovery no model request or write can begin',async t=>{
+  const dir=root(t);
+  let at=now,calls=0;
+  await assert.rejects(runEdition({root:dir,clock:()=>at,collect:()=>{
+    at+=8*3600000;
+    return currentReport();
+  },ask:()=>{calls++;}}),/window expired/);
+  assert.equal(calls,0);
+  assert(!existsSync(join(dir,'ai-news')));
+});
+
+test('every approved feed rotates through the reader and one issuer cannot qualify alone',async t=>{
+  const seenFeeds=new Set();
+  for(let i=0;i<12;i++){
+    const at=Date.UTC(2026,11,20,8*i);
+    for(const retry of [false,true]){
+      const feeds=sectionsFor(at,retry).filter(u=>/\/feeds\/|\/rss\/|\.rss$/.test(u));
+      assert.equal(feeds.length,5);
+      for(const url of feeds)seenFeeds.add(url);
+    }
+  }
+  assert.equal(seenFeeds.size,9);
+  const data=currentReport(),p=data.pages[0];
+  p.section='https://www.federalreserve.gov/feeds/press_all.xml';
+  p.url='https://www.federalreserve.gov/newsevents/pressreleases/other20261219a.htm';
+  data.pages=[p];data.pairs=[];data.checked=1;data.attempted_keys=[sourceKey(p.url)];
+  const stats=await checkSources({root:root(t),now,collect:req=>{
+    if(req.exclude_keys.length)return {sites:[],checked:0,attempted_keys:[],pages:[],pairs:[]};
+    assert(req.domains.includes('federalreserve.gov'));
+    return data;
+  }});
+  assert.equal(stats[0].issuers,1);
+  assert.equal(stats[0].pairs,0);
+});
