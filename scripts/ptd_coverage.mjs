@@ -1,4 +1,4 @@
-// The front page and delivery audit use Eastern publication days. Event
+// The daily target and delivery audit use Eastern publication days. Event
 // freshness and source dates are separate and remain on the editorial clock.
 import '../assets/ptd-catalog.js';
 import {isOriginal} from './ptd_original.mjs';
@@ -26,53 +26,62 @@ export function progress(items,now){
 // Hints influence discovery order only. The writer must classify the event
 // from the dated articles, never from the outlet or its country.
 const desks=[
-  ['World affairs','Europe','news.sky.com/world','www.independent.co.uk/news/world','www.rte.ie/news/world/',
-    'www.euractiv.com/sections/global-europe/','www.politico.eu/section/politics/','www.rfi.fr/en/international/'],
-  ['Politics','Asia','www.ndtv.com/world-news','www.hindustantimes.com/world-news','www.indiatoday.in/world',
-    'www.businesstoday.in/world','www.koreatimes.co.kr/world','www.taipeitimes.com/News/world','www.taiwannews.com.tw/en/cat/foreign'],
-  ['World affairs','Middle East','www.thenationalnews.com/news/mena/','www.timesofisrael.com/israel-and-the-region/',
-    'www.jpost.com/middle-east','www.middleeasteye.net/news','www.al-monitor.com/originals'],
-  ['Society & law','Africa','www.vanguardngr.com/category/national-news/','punchng.com/topics/news/',
-    'www.channelstv.com/category/local/','www.the-star.co.ke/news/','www.standardmedia.co.ke/national',
-    'www.sabcnews.com/sabcnews/category/africa/','www.africanews.com/africa/'],
-  ['World affairs','South America','en.mercopress.com/latin-america','brazilian.report/politics/',
-    'batimes.com.ar/news/latin-america','colombiareports.com/colombia-news/'],
-  ['Travel & lifestyle','Central America & Caribbean','ticotimes.net/categories/costa-rica-news',
-    'www.jamaicaobserver.com/category/news/','dominicantoday.com/dr/local/'],
-  ['Politics','North America','www.upi.com/Top_News/World-News/','www.nbcnews.com/world','abcnews.go.com/International',
-    'www.politico.com/news','www.cnn.com/world','www.ctvnews.ca/world/','www.citynews.ca/world/'],
-  ['Sports','Oceania','www.abc.net.au/news/sport','www.9news.com.au/world','www.1news.co.nz/sport/',
-    'www.cricket.com.au/news','www.espncricinfo.com/cricket-news','www.icc-cricket.com/news','www.cricbuzz.com/cricket-news'],
-  ['Sports','','www.cbssports.com/nfl/news/','www.nbcsports.com/nfl','www.si.com/nfl','www.goal.com/en/news','www.premierleague.com/en/news'],
-  ['Business & economy','','www.cnbc.com/world/','www.marketwatch.com/economy-politics','www.investing.com/news/economy',
-    'www.business-standard.com/world-news','economictimes.indiatimes.com/news/international'],
-  ['Technology','','www.engadget.com/big-tech/','www.theverge.com/tech','www.wired.com/category/business/',
-    'www.techradar.com/news','www.zdnet.com/news/','www.theguardian.com/technology','www.macrumors.com/roundup/iphone/','9to5mac.com/guides/apple/'],
-  ['Science & space','','www.space.com/space-exploration','spacenews.com/section/news/','www.sciencedaily.com/news/space_time/',
-    'phys.org/space-news/','www.sciencenews.org/topic/space','www.sciencealert.com/space'],
-  ['Climate & environment','','www.carbonbrief.org/category/science/','insideclimatenews.org/news/','news.mongabay.com/list/climate-change/'],
-  ['Energy & power','','www.utilitydive.com/news/','www.power-technology.com/news/','www.renewableenergyworld.com/solar/',
-    'www.pv-magazine.com/category/markets-policy/','www.offshorewind.biz/news/'],
-  ['Health','','www.statnews.com/category/health/','www.medicalnewstoday.com/news','www.cidrap.umn.edu/news',
-    'www.medscape.com/publichealth/news','www.news-medical.net/medical/news'],
-  ['Arts & entertainment','','deadline.com/v/film/','www.billboard.com/c/music/music-news/','pitchfork.com/news/',
-    'www.nme.com/news/music','www.rollingstone.com/music/music-news/','www.thewrap.com/category/film/'],
-  ['Education','','www.edweek.org/policy-politics','www.highereddive.com/news/','www.insidehighered.com/news','www.timeshighereducation.com/news'],
-  ['Transport','','www.flightglobal.com/news','simpleflying.com/category/aviation-news/','www.railwaygazette.com/news',
-    'www.railway-technology.com/news/','www.aerotime.aero/articles'],
-  ['Travel & lifestyle','','skift.com/news/','www.travelweekly.com/Travel-News','www.travelandleisure.com/travel-news'],
-  ['Other news','','www.smithsonianmag.com/smart-news/','www.livescience.com/news']
+  ['World affairs','Europe','www.rte.ie/news/world/','www.euractiv.com/news/','www.euronews.com/my-europe',
+    'www.brusselstimes.com/world','www.irishexaminer.com/world/','www.thejournal.ie/world/','www.swissinfo.ch/eng/world/'],
+  ['Politics','Asia','www.hindustantimes.com/world-news','www.indiatoday.in/world','www.thehansindia.com/news/international',
+    'www.thenews.com.pk/latest/world','tribune.com.pk/world','www.bangkokpost.com/world','www.khmertimeskh.com/category/world/'],
+  ['World affairs','Middle East','www.jpost.com/middle-east','www.middleeasteye.net/news','www.al-monitor.com/originals',
+    'www.turkiyetoday.com/world/','www.newarab.com/news','www.jordantimes.com/news/region'],
+  ['Society & law','Africa','punchng.com/topics/news/','guardian.ng/category/news/nigeria/','www.thisdaylive.com/index.php/category/latest/',
+    'www.citizen.digital/news','www.capitalfm.co.ke/news/','www.citizen.co.za/news/','www.iol.co.za/news/'],
+  ['World affairs','South America','colombiareports.com/colombia-news/','www.batimes.com.ar/news/argentina',
+    'www.riotimesonline.com/brazil-news/','www.infobae.com/america/','elpais.com/america/'],
+  ['Travel & lifestyle','Central America & Caribbean','www.jamaicaobserver.com/category/news/',
+    'www.caribbeannationalweekly.com/category/caribbean-breaking-news-featured/','www.guardian.co.tt/news','www.nationnews.com/category/news/'],
+  ['Politics','North America','www.newsweek.com/world','www.usnews.com/news/world','www.politico.com/news',
+    'www.c-span.org/congress/','www.scrippsnews.com/world','thehill.com/policy/international/','www.washingtonexaminer.com/news/world/'],
+  ['Sports','Oceania','www.cricket.com.au/news','www.icc-cricket.com/news','www.foxsports.com.au/cricket',
+    'www.nzherald.co.nz/sport/cricket/','www.cricket.com/news','www.sportingnews.com/au/cricket/news'],
+  ['Sports','','www.goal.com/en/news','www.football365.com/news','www.fourfourtwo.com/news',
+    'www.eurosport.com/football/','www.standard.co.uk/sport/football'],
+  ['Business & economy','','www.business-standard.com/economy/news','www.financialexpress.com/business/',
+    'www.livemint.com/economy','www.businesstoday.in/latest/economy','www.businessinsider.com/economy','finance.yahoo.com/topic/economic-news/'],
+  ['Technology','','9to5mac.com/guides/apple/','www.theinformation.com/articles','www.androidauthority.com/news/',
+    'www.bleepingcomputer.com/news/technology/','www.techspot.com/news/','www.tomshardware.com/news','venturebeat.com/category/ai/',
+    'www.digitaltrends.com/news/','www.gsmarena.com/news.php3','www.androidcentral.com/phones'],
+  ['Science & space','','phys.org/space-news/','www.sciencedaily.com/news/space_time/','www.universetoday.com/articles',
+    'www.spaceflightinsider.com/category/missions/','spaceflightnow.com/category/news/','www.sci.news/space','scitechdaily.com/news/space/'],
+  ['Climate & environment','','news.mongabay.com/list/climate-change/','www.climatechangenews.com/news/','www.ecowatch.com/climate',
+    'www.independent.co.uk/climate-change/news','grist.org/climate/','www.noaa.gov/news-features'],
+  ['Energy & power','','www.power-technology.com/news/','www.renewableenergyworld.com/solar/',
+    'www.power-eng.com/news/','www.powermag.com/category/news/','www.energy-storage.news/category/news/','www.pv-tech.org/category/news/'],
+  ['Health','','medicalxpress.com/health-news/','www.healthline.com/health-news','www.medpagetoday.com/infectiousdisease',
+    'www.news-medical.net/medical/news','www.fda.gov/news-events/fda-newsroom/press-announcements','www.cdc.gov/media/releases/'],
+  ['Arts & entertainment','','www.nme.com/news/music','consequence.net/category/news/','www.stereogum.com/category/news/',
+    'www.musicradar.com/news','www.musicbusinessworldwide.com/news/','www.music-news.com/news/UK'],
+  ['Education','','www.chalkbeat.org/news/','hechingerreport.org/topics/higher-education/','www.insidehighered.com/news',
+    'www.unesco.org/en/articles','www.educationnext.org/category/news/','www.edsurge.com/news'],
+  ['Transport','','simpleflying.com/category/aviation-news/','www.railway-technology.com/news/','www.airwaysmag.com/news/',
+    'www.aviation24.be/category/airlines/','onemileatatime.com/news/','www.railjournal.com/news/'],
+  ['Travel & lifestyle','','thepointsguy.com/news/','www.travelpulse.com/news/airlines-airports','www.lonelyplanet.com/news','www.travelandtourworld.com/news/'],
+  ['Other news','','www.goodnewsnetwork.org/category/news/','www.smithsonianmag.com/smart-news/','www.atlasobscura.com/articles']
 ];
+// Successful public reads from independent coverage checks get first look.
+// Robots, paywall, canonical, date and independence checks still apply each time.
+const recentReaders=new Set(['www.rte.ie','www.indiatoday.in','www.hindustantimes.com','www.jpost.com','www.middleeasteye.net',
+  'punchng.com','www.jamaicaobserver.com','www.cricket.com.au','www.icc-cricket.com','www.goal.com','phys.org',
+  'www.power-technology.com','www.renewableenergyworld.com','www.nme.com','simpleflying.com']);
 export const deskInfo=new Map(desks.flatMap(([topic,region,...urls])=>urls.map(path=>['https://'+path,{topic,region}])));
 export const deskHosts=[...new Set([...deskInfo.keys()].map(u=>new URL(u).hostname.replace(/^www\./,'')))];
 
 export function specialists(now,backup,gaps,sections,available){
   const taken=new Set(sections.map(u=>new URL(u).hostname));
-  const rotation=Math.floor(now/14400000)+Number(backup);
+  const rotation=2*Math.floor(now/28800000)+Number(backup);
   const groups=desks.map(([topic,region,...urls],i)=>{
     const urlsInOrder=urls.slice(rotation%urls.length).concat(urls.slice(0,rotation%urls.length));
     return {weight:2*Number(gaps.missing_topics.includes(topic))+Number(gaps.missing_regions.includes(region)),
-      index:(i+rotation)%desks.length,urls:urlsInOrder.map(p=>'https://'+p)};
+      index:(i+rotation)%desks.length,urls:urlsInOrder.map(p=>'https://'+p).sort((a,b)=>
+        Number(recentReaders.has(new URL(b).hostname))-Number(recentReaders.has(new URL(a).hostname)))};
   }).sort((a,b)=>b.weight-a.weight||a.index-b.index);
   const list=[];
   // Two peers per subject before a third. Previously covered desks rotate

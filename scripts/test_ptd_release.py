@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
-from ptd_slot import choose, recovery_available, job_log, UTC, dt, skipped_note
+from ptd_slot import choose, daily_count, UTC, dt
 
 
 DESK_EDITIONS = {
@@ -152,102 +152,73 @@ def check_slots():
     def row(n,hour,state='completed'):
         return dict(id=n,event='schedule',status=state,head_branch='main',run_attempt=1,
                     created_at=f'2026-12-21T{hour:02d}:15:00Z')
-    assert 'No new article' in skipped_note(now, ['2026-12-21T07:59:59Z'])
-    assert 'No new article' in skipped_note(now, ['2026-12-21T12:18:00Z'])
-    assert '1 reviewed article' in skipped_note(now, ['2026-12-21T08:00:00Z'])
     current=row(200,12,'in_progress')
-    assert choose([current,row(100,6)],200,now)
-    assert not choose([current,row(170,9)],200,now)
-    assert not choose([current,row(170,10,'in_progress')],200,now)
-    assert not choose([current],200,now.replace(hour=16))
-    rerun={**current,'run_attempt':2}
-    assert not choose([rerun],200,now,attempt=2)
-    failed={**row(170,9),'conclusion':'failure'}
-    assert choose([current,failed],200,now)=='retry'
-    assert choose([current,{**failed,'conclusion':'timed_out'}],200,now)=='retry'
-    for status in ('success','cancelled','skipped',None):
-        assert not choose([current,{**failed,'conclusion':status}],200,now)
-    assert not choose([current,failed,{**failed,'id':172}],200,now)
-    assert not choose([current,{**failed,'run_attempt':2}],200,now)
-    assert not choose([current,failed],200,now,published=['2026-12-21T08:00:00Z'])
-    assert not choose([current],200,now,published=['2026-12-21T10:40:00Z'])
-    assert choose([current,failed],200,now,published=['2026-12-21T07:59:59Z'])=='retry'
-    previous={**failed,'id':200}
-    assert choose([rerun],200,now,attempt=2,previous=previous)=='retry'
-    assert not choose([rerun],200,now,attempt=2,previous=failed)
-    assert not choose([rerun],200,now,attempt=2,previous={**previous,'conclusion':'success'})
-    assert not choose([rerun,failed],200,now,attempt=2,previous=previous)
-    assert not choose([{**current,'run_attempt':3}],200,now,attempt=3,previous=previous)
-    assert not choose([rerun],200,now,attempt=2,previous=previous,published=['2026-12-21T08:01:00Z'])
-    assert choose([current,row(220,12,'queued')],200,now)=='primary'
-    assert not choose([current,row(220,12,'in_progress')],200,now)
-    assert choose([current,{**row(180,8),'head_branch':'test'}],200,now)
-    try:
-        choose([row(88,11)],200,now)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("Missing run failed open")
-    assert not choose([current,failed],200,now,available=lambda first: False)
-    assert choose([current,failed],200,now,available=lambda first: first==170)=='retry'
-    assert not choose([rerun],200,now,attempt=2,previous=previous,available=lambda first: False)
-    assert choose([rerun],200,now,attempt=2,previous=previous,available=lambda first: first==200)=='retry'
-    step={'name':'Research real events and independently review source evidence','conclusion':'failure'}
-    job={'id':333,'run_id':170,'run_attempt':1,'status':'completed','steps':[step]}
-    def get(path):
-        assert path=='/runs/170/attempts/1/jobs'
-        return {'total_count':1,'jobs':[job]}
-    stamp=b'2026-12-23T11:35:57.2782801Z '
-    token=b'PTD scheduled recovery unused v1'
-    def log(job_id):
-        assert job_id==333
-        return stamp+token+b'\r\n'
-    assert recovery_available(170,get,log)
-    from unittest.mock import patch
-    with patch('ptd_slot.subprocess.check_output', return_value=stamp+token+b'\r\n') as capture:
-        assert recovery_available(170,get,lambda ident:job_log('repos/example/news/actions', ident))
-        capture.assert_called_once_with(['gh','api','--allow-escape-sequences',
-                                        'repos/example/news/actions/jobs/333/logs'], timeout=30)
-    for invalid in (b'',token,stamp+b'# '+token,stamp+token+b' extra',stamp+b'not authorized'):
-        assert not recovery_available(170,get,lambda _:invalid)
-    import subprocess
-    def denied(_):
-        raise subprocess.CalledProcessError(1,['gh','api','logs'])
-    def timed_out(_):
-        raise subprocess.TimeoutExpired(['gh','api','logs'],30)
-    assert not recovery_available(170,get,denied)
-    assert not recovery_available(170,get,timed_out)
-    step['conclusion']='skipped'
-    assert recovery_available(170,get,None)
-    step['conclusion']='success'
-    assert not recovery_available(170,get,None)
-    job['steps']=[]
-    assert not recovery_available(170,get,None)
-    # A backup that found nothing after a spent primary must not hide
-    # the failure with a green check. Duplicates after delivery remain green.
+    first=row(100,8)
+    for status in ('success','failure','timed_out','cancelled','skipped',None):
+        for n in (0,1,3,11):
+            assert choose([current,{**first,'conclusion':status}],200,now,count=n)=='retry'
+        assert not choose([current,{**first,'conclusion':status}],200,now,count=12)
+    assert choose([current,first],200,now,count=12,missing_topics=True)=='retry'
+    assert choose([current,row(70,7)],200,now,count=0)=='primary'
+    assert choose([current,row(220,12,'queued')],200,now,count=1)=='primary'
+    assert choose([current,{**first,'head_branch':'test'}],200,now,count=0)=='primary'
+    assert choose([current,{**first,'event':'workflow_dispatch'}],200,now,count=0)=='primary'
+    assert choose([current],200,now,count=12)=='primary'
+    assert not choose([current],200,now,count=24)
+    assert not choose([current,row(150,10),first],200,now,count=1)
+    assert not choose([current],200,now.replace(hour=16),count=1)
+    assert not choose([current],200,now.replace(hour=11),count=1)
+    assert not choose([{**current,'run_attempt':2}],200,now,count=1,attempt=2)
+    for rows in [[],[first],[current,current],[{**current,'run_attempt':2}]]:
+        try:
+            choose(rows,200,now,count=0)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Ambiguous run history failed open")
+    base=dict(id="one",published_at="2026-12-21T05:00:00Z",publisher="PTD Today",
+              edition="ptd_original_v1",evidence="source_review_v2",type="ai_news",visibility="public")
+    assert daily_count([base,base,{**base,'id':'early','published_at':'2026-12-21T04:59:59Z'},
+        {**base,'id':'future','published_at':'2026-12-21T13:00:00Z'},
+        {**base,'id':'brief','type':'world_brief'},{**base,'id':'video','type':'video'},
+        {**base,'id':'held','evidence':'not_reviewed'}],now)==1
+    assert daily_count([base],now.replace(day=22,hour=4))==1
+    assert daily_count([base],now.replace(day=22,hour=5))==0
+    for month,day,hour in [(3,8,5),(3,9,4),(11,1,4),(11,2,5)]:
+        midnight=dt.datetime(2026,month,day,hour,tzinfo=UTC)
+        stamps=[(midnight+dt.timedelta(seconds=i)).isoformat() for i in (-1,0)]
+        assert daily_count([{**base,'id':t,'published_at':t} for t in stamps],midnight)==1
+
     import os
     import tempfile
-    from ptd_slot import main as schedule
+    from unittest.mock import patch
+    from ptd_slot import main as schedule, scheduled_history
+    result=json.dumps({'workflow_runs':[first,current]}).encode()
+    with patch('time.sleep'), patch('ptd_slot.subprocess.check_output',
+            side_effect=[b'{"workflow_runs":[]}',OSError(),result]) as get:
+        assert scheduled_history('example',200)==[first,current] and get.call_count==3
     with tempfile.TemporaryDirectory() as scratch:
-        output=Path(scratch)/'output'
-        summary=Path(scratch)/'summary'
+        path=Path(scratch)
         env={'GITHUB_EVENT_NAME':'schedule','GITHUB_REPOSITORY':'example/news',
-             'GITHUB_RUN_ID':'200','GITHUB_RUN_ATTEMPT':'1',
-             'GITHUB_OUTPUT':str(output),'GITHUB_STEP_SUMMARY':str(summary)}
-        with patch.dict(os.environ,env), patch('ptd_slot.choose',return_value=None), patch(
-                'ptd_slot.subprocess.check_output',return_value=b'{"workflow_runs":[]}'), patch('ptd_slot.print',side_effect=lambda *a,**k: print(*a,**k) if 'file' in k else None) as logs:
-            with patch('ptd_slot.skipped_note',return_value=skipped_note(now, [])):
-                try:
-                    schedule()
-                except SystemExit as exc:
-                    assert exc.code==1
-                else:
-                    raise AssertionError("No news but backup reported success")
-                assert any(str(c.args[0]).startswith('::error ') for c in logs.call_args_list)
-            with patch('ptd_slot.skipped_note',return_value=skipped_note(now,['2026-12-21T08:00:00Z'])):
+             'GITHUB_RUN_ID':'200','GITHUB_RUN_ATTEMPT':'1','GITHUB_ENV':str(path/'env'),
+             'GITHUB_OUTPUT':str(path/'output'),'GITHUB_STEP_SUMMARY':str(path/'summary')}
+        with patch.dict(os.environ,env), patch('ptd_slot.scheduled_history',return_value=[first,current]), \
+             patch('ptd_slot.choose',side_effect=['retry',None,None]), \
+             patch('ptd_slot.daily_items',side_effect=[{i:{'category':'Sports'} for i in range(n)} for n in (1,11,12)]), \
+             patch('ptd_slot.print',side_effect=lambda *a,**k: print(*a,**k) if 'file' in k else None) as logs:
+            schedule()
+            assert 'PTD_NEWS_BACKUP=1' in (path/'env').read_text()
+            try:
                 schedule()
-            assert output.read_text().splitlines()==['publish=false','publish=false']
-    print('Scheduled window checks passed.')
+            except SystemExit as exc:
+                assert exc.code==1
+            else:
+                raise AssertionError("Short edition reported success")
+            assert any(str(c.args[0]).startswith('::error ') for c in logs.call_args_list)
+            schedule()
+            assert (path/'output').read_text().splitlines()==['publish=true','publish=false','publish=false']
+            assert '11 still needed' in (path/'summary').read_text()
+    print('Scheduled window and daily target checks passed.')
 
 
 if __name__=='__main__':
