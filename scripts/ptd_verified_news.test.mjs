@@ -1469,3 +1469,56 @@ test('every approved feed rotates through the reader and one issuer cannot quali
   assert.equal(stats[0].issuers,1);
   assert.equal(stats[0].pairs,0);
 });
+
+test('the second scan can complete an unseen first-scan article without refetching or skipping review',async t=>{
+  const dir=root(t),calls=[];
+  let turn=0;
+  const collect=req=>{
+    const p=currentReport().pages[turn++];
+    p.section=req.sections.find(s=>new URL(s).host===new URL(p.url).host);
+    assert(req.sections.includes(p.section));
+    if(turn===2)assert(req.exclude_keys.includes(sourceKey(currentReport().pages[0].url)));
+    return {pages:[p],checked:1,attempted_keys:[sourceKey(p.url)],sites:[],pairs:[]};
+  };
+  const ask=(_s,input,_schema,name)=>{
+    calls.push(name);
+    if(name==='ptd_write_from_sources'){
+      assert.deepEqual(input.pages.map(p=>p.heading),currentReport().pages.map(p=>p.heading).reverse());
+      return {value:{decisions:{P1_P2:'drafted'},stories:[directDraft]}};
+    }
+    assert.equal(name,'ptd_review_from_sources');
+    assert(input.drafts[0].sources.every(x=>x.passages.length===2));
+    return {value:{reviews:[passageApproval]}};
+  };
+  const result=await runEdition({root:dir,clock:()=>now,collect,ask});
+  assert.equal(turn,2);
+  assert.deepEqual(calls,['ptd_write_from_sources','ptd_review_from_sources']);
+  assert.equal(result.added.length,1);
+  assert.equal(result.added[0].title,directDraft.title);
+});
+
+test('completing a pair between scans still respects refusals, shared copy, source reuse and multiple independent publishers',async t=>{
+  for(const reason of ['same-wire','refused','submitted','repeated','unrelated']){
+    const dir=root(t);
+    let turn=0;
+    const collect=req=>{
+      const docs=currentReport().pages;
+      for(const doc of docs)doc.section=req.sections.find(s=>new URL(s).host===new URL(doc.url).host);
+      const first=turn++===0;
+      const p=docs[first?0:1];
+      const pages=[p],sites=[],pairs=[];
+      if(reason==='same-wire')p.wires=['AP'];
+      if(first&&reason==='refused')sites.push({section:p.section,counts:{access_denied:1},stopped:true});
+      if(first&&reason==='submitted'){pages.push(docs[1]);pairs.push([0,1]);}
+      if(!first&&reason==='submitted')p.url+='-fresh';
+      if(!first&&reason==='repeated')pages[0]=docs[0];
+      if(!first&&reason==='unrelated')p.lines=p.lines.map(line=>line.replace(/reading|library|books?|loans|Lyon|readers|opening/gi,'roads'));
+      return {pages,checked:pages.length,attempted_keys:pages.map(q=>sourceKey(q.url)),sites,pairs};
+    };
+    const result=await checkSources({root:dir,now,collect});
+    assert.equal(result[1].pairs,0,reason);
+    assert.equal(result[1].cross_scan,0,reason);
+    assert.equal(turn,2);
+    assert(!existsSync(join(dir,'data')));
+  }
+});

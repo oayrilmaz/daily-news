@@ -222,6 +222,30 @@ def check_slots():
     assert not recovery_available(170,get,None)
     job['steps']=[]
     assert not recovery_available(170,get,None)
+    # A backup that found nothing after a spent primary must not hide
+    # the failure with a green check. Duplicates after delivery remain green.
+    import os
+    import tempfile
+    from ptd_slot import main as schedule
+    with tempfile.TemporaryDirectory() as scratch:
+        output=Path(scratch)/'output'
+        summary=Path(scratch)/'summary'
+        env={'GITHUB_EVENT_NAME':'schedule','GITHUB_REPOSITORY':'example/news',
+             'GITHUB_RUN_ID':'200','GITHUB_RUN_ATTEMPT':'1',
+             'GITHUB_OUTPUT':str(output),'GITHUB_STEP_SUMMARY':str(summary)}
+        with patch.dict(os.environ,env), patch('ptd_slot.choose',return_value=None), patch(
+                'ptd_slot.subprocess.check_output',return_value=b'{"workflow_runs":[]}'), patch('ptd_slot.print',side_effect=lambda *a,**k: print(*a,**k) if 'file' in k else None) as logs:
+            with patch('ptd_slot.skipped_note',return_value=skipped_note(now, [])):
+                try:
+                    schedule()
+                except SystemExit as exc:
+                    assert exc.code==1
+                else:
+                    raise AssertionError("No news but backup reported success")
+                assert any(str(c.args[0]).startswith('::error ') for c in logs.call_args_list)
+            with patch('ptd_slot.skipped_note',return_value=skipped_note(now,['2026-12-21T08:00:00Z'])):
+                schedule()
+            assert output.read_text().splitlines()==['publish=false','publish=false']
     print('Scheduled window checks passed.')
 
 
