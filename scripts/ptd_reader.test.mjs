@@ -16,6 +16,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 const read=f=>readFileSync(join(root,f),'utf8').replace(/\r\n/g,'\n');
 const S=globalThis.PTDStory;
 const example=JSON.parse(read('data/ptd-world-20261222.json')).items[0];
+const nextArticle=JSON.parse(read('data/'+globalThis.PTDWorld.editions[0].file)).items[0];
 const archive=JSON.parse(read('data/ptd-editions-v1.json')).items;
 const archived=archive.find(row=>row[2]==='scenario');
 test('Public story keys, archive integrity, bounded private prompts and no implicit submission',async t=>{
@@ -190,6 +191,11 @@ function browserCheck(width,article){
     // Open the dated edition through real search even when the test runs months later.
     await until(()=>$('.ptd-headline')&&window.PTDStory,'timeline');
     await until(()=>window.__testFeedsDone,'all feeds');
+    check(!window.PTDWorld.isBrief(article)&&!target(),'previous edition loaded first');
+    // The tab resumes after a deployment. Its scripts are still the old
+    // edition list. The same tab must discover, display and open the new page.
+    window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+    await until(()=>window.PTDWorld.isBrief(article),'next edition on refresh');
     $('#readerSearch').click();check($('#filterDialog').open,'search dialog');
     $('#search').value=article.title;
     $('#filterForm').requestSubmit();
@@ -300,7 +306,7 @@ test('Offline browser checks for mobile and desktop story actions', {skip:!chrom
       }
       if(path==='/reader'){
         res.setHeader('Content-Type','text/html; charset=utf-8');
-        return res.end(read('index.html').replace('<head>','<head><script>('+browserCheck.toString()+')('+width+','+JSON.stringify(example).replaceAll('<','\\u003c')+');</script>'));
+        return res.end(read('index.html').replace('<head>','<head><script>('+browserCheck.toString()+')('+width+','+JSON.stringify(nextArticle).replaceAll('<','\\u003c')+');</script>'));
       }
       if(!/^\/(?:assets\/ptd-[\w-]+\.(?:js|css)|data\/ptd-[\w-]+\.json)$/.test(path)||!existsSync(join(root,path))){
         res.writeHead(404);return res.end();
@@ -316,6 +322,7 @@ test('Offline browser checks for mobile and desktop story actions', {skip:!chrom
       }
       if(['/assets/ptd-engagement-config.js','/assets/ptd-moments.js'].includes(path))data=data.replace("location.origin!=='https://ptdtoday.com'","false");
       if(path==='/assets/ptd-timeline.js')data=data.replace('const initial=refresh();','const initial=refresh();initial.then(()=>window.__testFeedsDone=true);');
+      if(path==='/assets/ptd-world.js')data=data.replace('].map(Object.freeze));','].slice(1).map(Object.freeze));');
       res.setHeader('Content-Type',(path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'application/json')+'; charset=utf-8');
       res.end(data);
     });

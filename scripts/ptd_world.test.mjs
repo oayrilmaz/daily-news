@@ -2,6 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {createHash} from 'node:crypto';
 import {readBriefing} from './ptd_briefing.mjs';
 import {page} from './ptd_verified_news.mjs';
 import '../assets/ptd-catalog.js';
@@ -15,6 +17,59 @@ const dec23=allRows.filter(x=>x.edition==='ptd_world_20261223');
 const W=globalThis.PTDWorld;
 const now=Date.parse('2026-12-21T19:55:00Z');
 const regions=lst=>new Set(lst.map(x=>globalThis.PTDCatalog.byCode.get(x.countries[0]).regions[0]));
+test('refresh registry exactly matches the release pins and runs on timeline updates',()=>{
+  assert.deepEqual(JSON.parse(readFileSync(root+'data/ptd-world-index.json','utf8')),W.editions);
+  assert.match(readFileSync(root+'assets/ptd-timeline.js','utf8'),/W\.read\(true,checkedAt,ready\)/);
+});
+test('an already open tab loads the next real edition without replacing pins or trusting a missing or modified file',async()=>{
+  const [latest,...previous]=W.editions, at=Date.parse(latest.asOf)+1000;
+  const item=allRows.find(v=>v.edition===latest.issue);
+  const earlier=allRows.filter(v=>v.edition!==latest.issue);
+  const raw=readFileSync(root+'data/'+latest.file,'utf8').replace(/\r\n/g,'\n');
+  // Serve the current public data to an instance with the preceding release's pins.
+  const src=readFileSync(root+'assets/ptd-world.js','utf8')
+    .replace('].map(Object.freeze));','].slice(1).map(Object.freeze));');
+  const requests=[];
+  let registry=W.editions,body=raw;
+  const ctx={PTDCatalog:globalThis.PTDCatalog,AbortSignal,crypto:globalThis.crypto,TextEncoder,
+    fetch:async (path,init)=>{
+      requests.push([path,init]);
+      if(path==='/data/ptd-world-index.json')
+        return registry?Response.json(registry):new Response('',{status:503});
+      return new Response(path==='/data/'+latest.file?body:readFileSync(root+path,'utf8'));
+    }};
+  runInNewContext(src,ctx);
+  const R=ctx.PTDWorld;
+  assert.equal(R.editions.length,previous.length);
+  const ids=rows=>Array.from(rows,x=>x.id);
+  const refresh=async(time=at)=>ids(await R.read(true,time,true));
+  assert.deepEqual(ids(await R.read(true,at)),ids(earlier));
+  assert(!requests.some(([p])=>p==='/data/ptd-world-index.json'));
+  assert.deepEqual(await refresh(at-2000),ids(earlier));
+  for(registry of [null,[],[latest],[latest,latest,...previous],
+    [{...latest,file:'../different.json'},...previous],
+    [{...latest,asOf:'unverified'},...previous],
+    [latest,{...previous[0],checksum:'a'.repeat(64)},...previous.slice(1)]]){
+    assert.deepEqual(await refresh(),ids(earlier));
+    assert(!R.isBrief(item));
+  }
+  assert(!requests.some(([p])=>p.includes('..')||p==='/data/'+latest.file));
+  registry=W.editions;
+  body=raw+' ';
+  assert.deepEqual(await refresh(),ids(earlier));
+  assert(!R.isBrief(item));
+  body=raw.replace('"world_brief"','"ai_news"');
+  registry=[{...latest,checksum:createHash('sha256').update(body).digest('hex')},...previous];
+  assert.deepEqual(await refresh(),ids(earlier));
+  assert(!R.isBrief(item));
+  registry=W.editions;body=raw;
+  assert.deepEqual(await refresh(),ids(allRows));
+  assert(R.isBrief(item));
+  assert.equal(R.time(item),Date.parse(latest.asOf));
+  for(registry of [null,previous,W.editions])assert.deepEqual(await refresh(),ids(allRows));
+  assert(requests.every(([p,i])=>/^\/data\/ptd-world-[\w-]+\.json$/.test(p)&&
+    i.credentials==='omit'&&i.referrerPolicy==='no-referrer'&&i.cache==='no-store'&&i.redirect==='error'));
+});
 test('Desk articles have separate labels, event dates, links and no automated approval claim',()=>{
   assert.equal(rows.length,12);
   assert.equal(regions(rows).size,7);
@@ -97,7 +152,7 @@ test('new and previous editions retain their publication times and survive an un
   invalid='';
   assert.deepEqual(await W.read(true,at),todayRows);
   for(const file of ['index.html','cosmos-next.html'])
-    assert.match(readFileSync(root+file,'utf8'),/ptd-world\.js\?v=7/);
+    assert.match(readFileSync(root+file,'utf8'),/ptd-world\.js\?v=8/);
 });
 
 test('December 23 briefing keeps the reviewed articles and both older editions accessible',async t=>{

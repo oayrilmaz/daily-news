@@ -286,7 +286,7 @@ test('replay of the screenshot counts with no new page proof is still rejected, 
   assert.equal(readFileSync(f,'utf8'),previous);assert(!existsSync(join(r,'ai-news')));
 });
 
-import {generate as publish, runEdition, checkSources, scheduledPrimary, sectionsFor, sectionPlan, selectEdition, productionRequests} from './ptd_verified_news.mjs';
+import {generate as publish, preflight, runEdition, checkSources, scheduledPrimary, sectionsFor, sectionPlan, selectEdition, productionRequests} from './ptd_verified_news.mjs';
 
 // These exercise the live entry point with no network. The Python fixture
 // drives the real parser, robot policies, matching and publisher reader.
@@ -970,7 +970,7 @@ test('recovery reads the alternate sections and keeps a completed editorial reje
 });
 
 // Scheduled recovery uses the same publication gate and the same clock as production.
-function primaryFixture(t,{first='unsupported_claim',second='verified',repeat=false,clock=()=>now}={}){
+function primaryFixture(t,{first='unsupported_claim',second='verified',repeat=false,mirror=false,clock=()=>now}={}){
   const dir=root(t),batches=[],calls=[],unused=[];
   const collect=req=>{
     const report=currentReport(),retry=batches.length>0;
@@ -982,6 +982,15 @@ function primaryFixture(t,{first='unsupported_claim',second='verified',repeat=fa
       for(const p of report.pages){
         p.section=req.sections.find(s=>new URL(s).host===new URL(p.url).host);
         if(!repeat)p.url=p.url.replace('library-saturday','bus-opening');
+      }
+      if(mirror)report.pages[0].lines=report.pages[0].lines.map(s=>s.toUpperCase()+'  ');
+      else if(!repeat){
+        Object.assign(report.pages[0],{heading:'Electric buses start service in Rouen',lines:[
+          'Saturday marked the start of passenger service on a pair of electric bus lines through central Rouen, in France.',
+          'The routes take passengers between the train station and the riverbank, according to a map posted at the stop.']});
+        Object.assign(report.pages[1],{heading:'Rouen riders try two new bus lines',lines:[
+          'In Rouen, two new routes opened to riders on Saturday with battery-powered vehicles running from the rail terminal to the waterfront.',
+          'A reporter made the trip on one of the electric buses during its first morning of operation in the French city.']});
       }
       report.sites=[];
       report.attempted_keys=report.pages.map(p=>sourceKey(p.url));
@@ -1010,6 +1019,27 @@ function primaryFixture(t,{first='unsupported_claim',second='verified',repeat=fa
   };
   return {dir,calls,batches,unused,run:(sender=ask)=>scheduledPrimary({root:dir,clock,ask:sender,collect,onUnused:()=>unused.push(true)})};
 }
+
+test('a mirror under fresh URLs cannot trigger another AI call, even after a formatting change',async t=>{
+  const x=primaryFixture(t,{mirror:true});
+  await assert.rejects(x.run(),/No usable pair/);
+  assert.equal(x.batches.length,2);
+  assert.equal(x.calls.length,2);
+  assert(!existsSync(join(x.dir,'data/ptd-ai-news.json')));
+});
+
+test('only distinct, unsubmitted article bodies survive the first scan for a later match',async()=>{
+  const history={attempted:new Set(),stopped:new Set()},report=currentReport();
+  const copy=structuredClone(report.pages[0]);
+  copy.url+='-copy';
+  copy.lines=copy.lines.map(s=>s.toUpperCase());
+  const unused={...copy,url:copy.url+'-unseen',lines:copy.lines.map(s=>'Different article about an exhibit. '+s)};
+  report.pages.push(copy,unused,{...unused,url:unused.url+'-mirror'});
+  report.attempted_keys=report.pages.map(p=>sourceKey(p.url));
+  report.checked=report.pages.length;
+  await preflight({used_keys:[]},now,()=>report,{},false,history);
+  assert.deepEqual(history.unseen.map(p=>p.url),[unused.url]);
+});
 
 test('an unsupported claim triggers immediate research on fresh URLs and a separate review, publishing once',async t=>{
   const x=primaryFixture(t);
@@ -1102,6 +1132,7 @@ test('two approvals permit a supplement up to eight, while three finish the edit
       report.pages.forEach((p,i)=>{
         p.section=req.sections[i];
         p.url=new URL('/article/batch-'+batches+'-source-'+i,p.section).href;
+        p.lines[0]+=' Local report '+batches+' number '+i+'.';
       });
       report.pairs=Array.from({length:n},(_,j)=>[2*j,2*j+1]);
       report.checked=report.pages.length;
@@ -1407,6 +1438,7 @@ test('a structurally invalid first batch recovers with fresh sources through the
         assert(req.exclude_keys.includes(sourceKey(p.url)));
         p.section=req.sections.find(s=>new URL(s).host===new URL(p.url).host);
         p.url=p.url.replace('library-saturday','library-confirmed');
+        p.lines[1]+=' Further interviews with readers confirmed the opening.';
       }
       report.sites=[];
       report.attempted_keys=report.pages.map(p=>sourceKey(p.url));

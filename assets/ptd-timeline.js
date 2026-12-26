@@ -795,7 +795,7 @@ async function refresh(){
   // An unavailable source or a slow video refresh must not hide other current reports.
   const feeds=[
     W.read(false,checkedAt).then(items=>{live=items;worldFailed=false;updateNews();},()=>{worldFailed=true;}),
-    W.read(true,checkedAt).then(items=>{desk=items;briefFailed=false;updateNews();},()=>{briefFailed=true;}),
+    W.read(true,checkedAt,ready).then(items=>{desk=items;briefFailed=false;updateNews();},()=>{briefFailed=true;}),
     editions.read().then(items=>{pastRows=items;pastFailed=false;updateNews();},()=>{pastFailed=true;})
   ];
   const opening=!ready;

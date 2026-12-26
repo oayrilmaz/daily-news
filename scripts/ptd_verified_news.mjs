@@ -585,11 +585,16 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
   // report in round two. Reuse only our validated in-memory pages. A source
   // seen by either model, a refused site or a previous edition is ineligible.
   const fresh=pages.length;
+  const bodyKeys=new Map();
+  const bodyKey=p=>{
+    if(!bodyKeys.has(p.url))bodyKeys.set(p.url,norm(p.lines.join(' ')).join(' '));
+    return bodyKeys.get(p.url);
+  };
   const candidates=[...report.pairs];
   if(backup&&fresh&&history?.unseen?.length){
-    const bodies=new Set(pages.map(p=>p.lines.join(' ')));
+    const bodies=new Set(pages.map(bodyKey));
     const pending=history.unseen.filter(p=>available(p.url)&&!bound.has(p.url)&&
-      !bodies.has(p.lines.join(' '))&&date(p.date,now,4)&&!prior.used_keys?.includes(sourceKey(p.url)));
+      !bodies.has(bodyKey(p))&&date(p.date,now,4)&&!prior.used_keys?.includes(sourceKey(p.url)));
     if(pending.length){
       const rows=[...pages,...pending].map(({heading,lines,section})=>({heading,lines,section}));
       const matches=useReader(discoverHelper,{rows,fresh},12000,['--match-only']);
@@ -617,7 +622,9 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
     const key=[...ab].sort((x,y)=>x-y).join('-');
     if(known.has(key))continue;
     known.add(key);
-    const issue=ab.some(i=>i<fresh&&exclude.has(sourceKey(pages[i].url)))?'already used source':pairIssue(a,b);
+    const issue=ab.some(i=>i<fresh&&exclude.has(sourceKey(pages[i].url)))?'already used source':
+      backup&&history?.submittedBodies&&[a,b].some(p=>history.submittedBodies.has(bodyKey(p)))?
+      'already submitted text':pairIssue(a,b);
     if(issue){discarded.add(issue);continue;}
     const left=terms.get(a), right=terms.get(b);
     const words=new Set([...left].filter(w=>right.has(w)));
@@ -645,7 +652,19 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
     for(const p of [a,b])if(!selected.has(p.url))selected.set(p.url,{...p,id:'P'+(selected.size+1)});
     pairs.push([selected.get(a.url).id,selected.get(b.url).id]);
   }
-  if(history&&!backup)history.unseen=pages.filter(p=>!selected.has(p.url)&&!exclude.has(sourceKey(p.url))&&available(p.url));
+  if(history&&!backup){
+    // An alternate URL or paragraph split must not turn a submitted report
+    // into fresh evidence. Keep one copy of each unused body in memory only.
+    history.submittedBodies=new Set([...selected.values()].map(bodyKey));
+    const seen=new Set(history.submittedBodies);
+    history.unseen=pages.filter(p=>{
+      if(exclude.has(sourceKey(p.url))||!available(p.url))return false;
+      const body=bodyKey(p);
+      if(seen.has(body))return false;
+      seen.add(body);
+      return true;
+    });
+  }
   const carried=new Set([...selected.values()].filter(p=>!bound.has(p.url)).map(p=>p.id));
   stats.cross_scan=pairs.filter(pair=>pair.some(id=>carried.has(id))).length;
   console.log('Cross-scan pairs offered for review. '+stats.cross_scan+'.');

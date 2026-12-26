@@ -12,17 +12,51 @@
     {issue:'ptd_world_20261221', asOf:'2026-12-21T19:43:00.000Z', file:'ptd-world-briefs.json',
       checksum:'784e06186c213fe93fac03dc1fbe8e25c2f0f3b91d62798f5799173f3d8e73ea'}
   ].map(Object.freeze));
+  // The release audit uses the bundled, pinned editions. An open timeline
+  // can also discover later editions without reloading the reader's page.
+  const known=new Map(editions.map(e=>[e.issue,e]));
+  const options=ms=>({cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',
+    redirect:'error',signal:AbortSignal.timeout(ms)});
+  async function additions(now) {
+    const response=await fetch('/data/ptd-world-index.json',options(3500));
+    if(!response.ok)return [];
+    const raw=await response.text();
+    if(raw.length>131072)return [];
+    const index=JSON.parse(raw);
+    if(!Array.isArray(index)||index.length<=known.size||index.length>known.size+31)return [];
+    // Require the entire existing list, unchanged. Never accept an arbitrary
+    // path, rollback, future publication or replacement of a verified digest.
+    const extra=[];
+    let previous=Infinity, matched=0;
+    for(const e of index){
+      const t=Date.parse(e.asOf);
+      if(!(t<previous)||new Date(t).toISOString()!==e.asOf)return [];
+      previous=t;
+      const pinned=known.get(e.issue);
+      if(pinned){
+        if(e.asOf!==pinned.asOf||e.file!==pinned.file||e.checksum!==pinned.checksum)return [];
+        matched++;
+        continue;
+      }
+      const stamp=e.asOf.slice(0,10).replaceAll('-','');
+      if(t>now||t<=Date.parse(editions[0].asOf)||e.issue!=='ptd_world_'+stamp||
+         e.file!=='ptd-world-'+stamp+'.json'||typeof e.checksum!=='string'||
+         !/^[a-f0-9]{64}$/.test(e.checksum)||extra.some(x=>x.issue===e.issue))return [];
+      extra.push(Object.freeze(e));
+    }
+    return matched===known.size?extra:[];
+  }
   const {byCode, subjects} = globalThis.PTDCatalog;
   const day = value => {
     const d = new Date(value);
     return [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
   };
   function isBrief(v) {
-    return v?.type === 'world_brief' && editions.some(e=>v.edition===e.issue && v.as_of===e.asOf);
+    return v?.type === 'world_brief' && known.has(v.edition) && v.as_of===known.get(v.edition).asOf;
   }
   const time = v => Date.parse(isBrief(v) ? v.as_of : v.published_at);
   function accepts(v, brief, now) {
-    return !!v && (brief ? isBrief(v) :
+    return !!v && (brief ? v.type==='world_brief' && v.as_of===brief.asOf && !('evidence' in v) :
       v.type === 'ai_news' && v.edition === 'ptd_original_v1' && v.evidence === 'source_review_v2') &&
       v.visibility === 'public' && v.publisher === 'PTD Today' && /^[0-9a-f]{24}$/.test(v.id) &&
       v.share === '/ai-news/'+v.id+'.html' && !('url' in v || 'sources' in v || 'channel' in v) &&
@@ -30,12 +64,11 @@
       typeof v.summary === 'string' && v.summary.trim() && subjects.includes(v.category) &&
       Array.isArray(v.countries) && v.countries.every(c => byCode.has(c)) &&
       Array.isArray(v.paragraphs) && v.paragraphs.length && v.paragraphs.every(p=>typeof p.text==='string') &&
-      time(v) <= now + 300000;
+      Date.parse(brief?v.as_of:v.published_at) <= now + 300000;
   }
   async function readFile(brief, now) {
     const url = brief ? '/data/'+brief.file : '/data/ptd-ai-news.json';
-    const r = await fetch(url, {cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',
-      redirect:'error', signal:AbortSignal.timeout(8500)});
+    const r = await fetch(url,options(8500));
     if (!r.ok) throw Error('News feed unavailable');
     let feed;
     if (brief) {
@@ -46,20 +79,29 @@
       feed=JSON.parse(text);
     } else feed = await r.json();
     if (feed?.public_only !== true || feed.version !== 1 || feed.edition !== (brief ? brief.issue : 'ptd_original_v1') ||
-        (brief && feed.as_of!==brief.asOf) ||
+        (brief && (feed.as_of!==brief.asOf||feed.items?.length!==12)) ||
         !Array.isArray(feed.items) || !feed.items.length || !feed.items.every(v=>v?.edition===feed.edition&&accepts(v,brief,now)))
       throw Error('Unexpected public feed');
     return feed.items;
   }
-  async function read(brief, now=Date.now()) {
+  async function read(brief, now=Date.now(), refresh=false) {
     if(!brief)return readFile(null,now);
-    const available=editions.filter(e=>Date.parse(e.asOf)<=now+300000);
+    const available=[...known.values()].filter(e=>Date.parse(e.asOf)<=now+300000);
     if(!available.length)return [];
-    const files=await Promise.allSettled(available.map(e=>readFile(e,now)));
+    const pinned=Promise.allSettled(available.map(e=>readFile(e,now)));
+    const extra=refresh?await additions(now).catch(()=>[]):[];
+    const fresh=await Promise.allSettled(extra.map(async e=>{
+      const items=await readFile(e,now);
+      if(new Set(items.map(x=>x.id)).size!==items.length)throw Error('Duplicate brief');
+      if(known.has(e.issue)&&known.get(e.issue).checksum!==e.checksum)throw Error('Edition changed');
+      known.set(e.issue,e);
+      return items;
+    }));
+    const files=[...fresh,...await pinned];
     // One unavailable or modified edition must never hide the other dates.
     const items=files.flatMap(r=>r.status==='fulfilled'?r.value:[]);
     if(!items.length)throw Error('Unexpected briefing version or unavailable editions');
-    return items;
+    return items.sort((a,b)=>time(b)-time(a));
   }
   // Suppress near-identical retellings without combining different stories about the same country.
   const words = s => new Set(s.toLowerCase().normalize('NFKC').match(/[\p{L}\d]{3,}/gu) || []);
@@ -142,7 +184,7 @@
     shortcut.textContent='Read top global stories';
     shortcut.setAttribute('aria-expanded','false');
     status.before(shortcut);
-    let request=0, mode=false;
+    let request=0, mode=false, opened=false;
     const link = (title,url) => {
       const a=document.createElement('a');a.href=url;a.textContent=title;
       a.target='_blank';a.rel='noopener noreferrer';return a;
@@ -150,6 +192,8 @@
     const reset=()=>{request++;button.removeAttribute?.('aria-expanded');box.hidden=true;box.replaceChildren();shortcut.setAttribute('aria-expanded','false');};
     async function show(limit=10) {
       const seq=++request;
+      const refresh=opened;
+      opened=true;
       box.hidden=false;
       if(mode)button.setAttribute('aria-expanded','true');
       shortcut.setAttribute('aria-expanded','true');
@@ -204,7 +248,7 @@
         displayed=true;
       }
       await Promise.all([false,true].map(async (brief,i)=>{
-        feeds[i]=await read(brief,now).catch(()=>null);
+        feeds[i]=await read(brief,now,refresh).catch(()=>null);
         render();
       }));
     }
