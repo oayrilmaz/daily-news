@@ -538,6 +538,12 @@ def discover(request):
     sections, hosts = request["sections"], request["domains"]
     if not (2 <= len(sections) <= 64 and 1 <= len(hosts) <= 100):
         raise ValueError("Invalid section batch")
+    desks = request.get("desks", [])
+    desk_hosts = request.get("desk_domains", [])
+    if len(desks) > 64 or len(desk_hosts) > 64:
+        raise ValueError("Invalid specialist batch")
+    sections, hosts = sections + desks, hosts + desk_hosts
+    budget = 144 if desks else MAX_ARTICLES
     deadline = time.monotonic() + HORIZON
     sites = [Publisher(url, hosts, deadline) for url in sections]
     if len({p.host for p in sites}) != len(sites):
@@ -551,7 +557,7 @@ def discover(request):
                 for url, code in national.items())):
         raise ValueError("Unknown national section")
     reads = Counter()
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=12) as pool:
         list(pool.map(lambda site: site.load(now), sites))
         leads = [(p, url, label) for p in sites for url, label in p.links.items() if url not in prior
                  and hashlib.sha256(url.encode()).hexdigest() not in used]
@@ -560,15 +566,15 @@ def discover(request):
         seeds = issuer_seeds(leads) + newsroom_seeds(leads, candidates)
         # Try an assortment of publishers. Later waves reuse good pages and
         # seek alternatives if an outlet was inaccessible on the first wave.
-        while len(checked) < MAX_ARTICLES and time.monotonic() < deadline:
+        while len(checked) < budget and time.monotonic() < deadline:
             wave = {}
-            # Spend a bounded share of the same 64 reads on initial pages.
+            # Reserve a few reads for outlets without an obvious headline match.
             # A follow-up can use the verified text to find a matching story
             # on a different index even if the original labels had no overlap.
             for i in seeds:
                 site = leads[i][0]
                 if (i not in checked and site not in wave and not site.stopped and
-                        site.requests < PER_HOST and len(checked) + len(wave) < MAX_ARTICLES):
+                        site.requests < PER_HOST and len(checked) + len(wave) < budget):
                     wave[site] = i
                     if len(wave) >= 4:
                         break
@@ -588,14 +594,14 @@ def discover(request):
                 need = [i for i in (a, b) if i not in checked and i not in wave.values()]
                 if not checked and any(i in wave.values() for i in (a, b)):
                     continue
-                if not need or len(checked) + len(wave) + len(need) > MAX_ARTICLES:
+                if not need or len(checked) + len(wave) + len(need) > budget:
                     continue
                 if any(leads[i][0].stopped or leads[i][0].requests >= PER_HOST or
                        leads[i][0] in wave for i in need):
                     continue
                 for i in need:
                     wave[leads[i][0]] = i
-                if len(wave) >= 10:
+                if len(wave) >= 20:
                     break
             if not wave:
                 break
@@ -608,7 +614,7 @@ def discover(request):
                 page = job.result()
                 if page:
                     pages[i] = page
-            if len(pages) > before and len(checked) < MAX_ARTICLES:
+            if len(pages) > before and len(checked) < budget:
                 candidates = overlaps(labels, pages)
     rows = list(pages.values())
     pairs = event_pairs(rows)
@@ -624,9 +630,9 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--match-only"]:
             # Only previously validated text. No network activity or disk cache.
-            data = json.loads(sys.stdin.buffer.read(4_000_000).decode("utf-8"))
+            data = json.loads(sys.stdin.buffer.read(6_000_000).decode("utf-8"))
             split = data["fresh"]
-            if not (1 <= split <= 64 and 1 <= len(data["rows"]) - split <= 64):
+            if not (1 <= split <= 144 and 1 <= len(data["rows"]) - split <= 144):
                 raise ValueError("Invalid matching batch")
             result = [(a, b) for a, b in event_pairs(data["rows"]) if a < split <= b]
         else:

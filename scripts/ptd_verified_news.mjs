@@ -11,6 +11,7 @@ import {fileURLToPath} from 'node:url';
 import '../assets/ptd-catalog.js';
 import {readBriefing,reviewedBrief} from './ptd_briefing.mjs';
 import {edition, publicProblem, publicItem, sourceKey, isOriginal, diversePairs} from './ptd_original.mjs';
+import {TARGET,progress,editionDay,specialists,deskInfo,deskHosts} from './ptd_coverage.mjs';
 const ROOT=dirname(dirname(fileURLToPath(import.meta.url))), ORIGIN='https://ptdtoday.com', IMAGE=ORIGIN+'/assets/ptd-share-v3.png';
 const {subjects,byCode}=globalThis.PTDCatalog;
 export const EVIDENCE='source_review_v2';
@@ -44,10 +45,11 @@ const verdicts = new Map([
 // Fetch only validated source URLs, never model-supplied fallback links. The
 // helper has no token, proxy configuration, git directory or shell command.
 const helper = join(dirname(fileURLToPath(import.meta.url)), 'ptd_source_pages.py');
-const issuerHosts = [...DOMAINS, 'news.un.org','science.nasa.gov','earthobservatory.nasa.gov',
+const readerDomains=uniq([...DOMAINS,...deskHosts]);
+const issuerHosts = [...readerDomains, 'news.un.org','science.nasa.gov','earthobservatory.nasa.gov',
   'earthquake.usgs.gov','ec.europa.eu','press.un.org','data.worldbank.org',
   'ecb.europa.eu','www150.statcan.gc.ca','jpl.nasa.gov','en.yna.co.kr'
-].filter(h=>DOMAINS.some(d=>h===d||h.endsWith('.'+d)));
+].filter(h=>readerDomains.some(d=>h===d||h.endsWith('.'+d)));
 
 // Restrict each Python process to its own subset of the approved host list.
 function batchHosts(urls){
@@ -66,7 +68,7 @@ function useReader(script,request,timeout,flags=[]){
   try{
     results=JSON.parse(execFileSync(bin,[...args,'-I','-B',script,...flags],{
       cwd:tmpdir(), windowsHide:true,env,stdio:['pipe','pipe','pipe'],encoding:'utf8',
-      timeout,maxBuffer:3_500_000,input:JSON.stringify(request)
+      timeout,maxBuffer:6_000_000,input:JSON.stringify(request)
     }));
   }catch{stop('The direct source reader did not complete. Check Python 3 and its offline tests.');}
   return results;
@@ -187,8 +189,8 @@ function reviewDecision(draft,record,seen){
   return '';
 }
 
-function urlKey(raw){try{if(typeof raw!=='string'||raw.length>1500||/[\\\s\x00-\x1f]/.test(raw))return '';const u=new URL(raw);if(u.protocol!=='https:'||u.username||u.password||u.port||u.pathname==='/'||!DOMAINS.some(d=>u.hostname===d||u.hostname.endsWith('.'+d)))return '';if(/\/(?:tag|tags|category|search|topics|author|sponsored|advertorial|liveblog)\/?$/i.test(u.pathname))return '';u.hash='';for(const k of [...u.searchParams.keys()])if(/^(utm_|fbclid|gclid|mc_)/i.test(k))u.searchParams.delete(k);return u.href;}catch{return '';}}
-function owner(url){const h=new URL(url).hostname;const d=DOMAINS.filter(x=>h===x||h.endsWith('.'+x)).sort((a,b)=>b.length-a.length)[0];if(['bbc.com','bbc.co.uk'].includes(d))return 'bbc';if(['nba.com','nfl.com','mlb.com'].includes(d))return d;return d;}
+function urlKey(raw){try{if(typeof raw!=='string'||raw.length>1500||/[\\\s\x00-\x1f]/.test(raw))return '';const u=new URL(raw);if(u.protocol!=='https:'||u.username||u.password||u.port||u.pathname==='/'||!readerDomains.some(d=>u.hostname===d||u.hostname.endsWith('.'+d)))return '';if(/\/(?:tag|tags|category|search|topics|author|sponsored|advertorial|liveblog)\/?$/i.test(u.pathname))return '';u.hash='';for(const k of [...u.searchParams.keys()])if(/^(utm_|fbclid|gclid|mc_)/i.test(k))u.searchParams.delete(k);return u.href;}catch{return '';}}
+function owner(url){const h=new URL(url).hostname;const d=readerDomains.filter(x=>h===x||h.endsWith('.'+x)).sort((a,b)=>b.length-a.length)[0];if(['bbc.com','bbc.co.uk'].includes(d))return 'bbc';if(['nba.com','nfl.com','mlb.com'].includes(d))return d;return d;}
 function text(s,min,max){if(typeof s!=='string')return '';s=s.trim().replace(/\s+/g,' ');return s.length>=min&&s.length<=max&&!/[<>\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]|https?:\/\/|www\.|[“”"]/.test(s)?s:'';}
 function date(s,now,days){if(typeof s!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(s))return false;const t=Date.parse(s+'T00:00:00Z');return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===s&&t<=now&&t>=now-(days+1)*DAY;}
 function similar(a,b){const x=new Set(norm(a)),y=new Set(norm(b));return [...x].filter(w=>y.has(w)).length/Math.max(x.size,y.size,1);}
@@ -400,7 +402,17 @@ export function sectionsFor(now,backup=false){
 function suppliers(p){
   const publisher=owner(p.url);
   const group = ['euronews.com','africanews.com'].includes(publisher) ? 'euronews group' :
-    ['variety.com','hollywoodreporter.com','billboard.com'].includes(publisher) ? 'pmc' :
+    ['variety.com','hollywoodreporter.com','billboard.com','deadline.com','rollingstone.com'].includes(publisher) ? 'pmc' :
+    ['espn.com','espncricinfo.com','go.com'].includes(publisher) ? 'disney' :
+    ['cbssports.com','cbsnews.com'].includes(publisher) ? 'cbs' :
+    ['nbcsports.com','nbcnews.com','cnbc.com','skysports.com','news.sky.com'].includes(publisher) ? 'comcast' :
+    ['techradar.com','space.com','livescience.com'].includes(publisher) ? 'future' :
+    ['flightglobal.com','railwaygazette.com'].includes(publisher) ? 'dvv' :
+    ['power-technology.com','railway-technology.com'].includes(publisher) ? 'globaldata' :
+    ['wired.com','pitchfork.com','arstechnica.com'].includes(publisher) ? 'conde nast' :
+    ['rfi.fr','france24.com'].includes(publisher) ? 'france medias monde' :
+    ['businesstoday.in','indiatoday.in'].includes(publisher) ? 'india today' :
+    ['utilitydive.com','highereddive.com'].includes(publisher) ? 'industry dive' :
     ['un.org','unicef.org','who.int'].includes(publisher) ? 'un system' : publisher;
   const aliases = new Map([['AP','apnews.com'],['Associated Press','apnews.com'],['Reuters','reuters.com'],
     ['AFP','afp'],['Agence France-Presse','afp'],['Xinhua','xinhua'],['Anadolu','aa.com.tr'],['Yonhap','yna.co.kr']]);
@@ -554,11 +566,15 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
   if(sections.length<2)hold('No remaining independent sections.');
   console.log('National sections. '+Object.keys(national).length+' across '+uniq(Object.values(national)).join(', ')+'.');
   const exclude=new Set([...(prior.used_keys||[]).slice(0,400),...(history?.attempted||[])]);
-  const report=await collect({now:new Date(now).toISOString(),sections,national,exclude_keys:[...exclude],domains:batchHosts(sections)});
+  const gaps=progress([...(prior.items||[]),...(history?.approved||[])],now);
+  const desks=specialists(now,backup,gaps,sections,available);
+  const indexes=[...sections,...desks];
+  const report=await collect({now:new Date(now).toISOString(),sections,national,exclude_keys:[...exclude],
+    domains:batchHosts(sections),desks,desk_domains:batchHosts(desks)});
   if(!Array.isArray(report?.pages)||!Array.isArray(report?.pairs)||!Array.isArray(report?.sites)||
-      !Number.isInteger(report.checked)||report.checked>64||report.checked<report.pages.length||
-      report.pages.length>64||report.pairs.length>2016)stop('Invalid discovery report.');
-  reportAccess(report.sites,sections);
+      !Number.isInteger(report.checked)||report.checked>144||report.checked<report.pages.length||
+      report.pages.length>144||report.pairs.length>10296)stop('Invalid discovery report.');
+  reportAccess(report.sites,indexes);
   const pages=[...report.pages], bound=new Set();
   const feeds=sections.filter(url=>/\/feeds\/|\/rss\/|\.rss$/.test(url));
   const releases=pages.filter(p=>feeds.includes(p?.section));
@@ -566,7 +582,7 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
   stats.readable=pages.length;
   stats.issuers=releases.length;
   for(const p of pages){
-    if(!p||!sections.includes(p.section)||p.status!=='read'||!Array.isArray(p.wires)||
+    if(!p||!indexes.includes(p.section)||p.status!=='read'||!Array.isArray(p.wires)||
        !p.url||urlKey(p.url)!==p.url||p.url===p.section||new URL(p.url).origin!==new URL(p.section).origin||
        /[?#]/.test(p.url)||bound.has(p.url)||!date(p.date,now,4))
       stop('Invalid publisher page provenance. No AI request made.');
@@ -633,7 +649,10 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
     // Break close ties in favor of an issuer with a separate account, not
     // two syndications. Source type and independence still require review.
     const issuerPair=feeds.includes(a.section)!==feeds.includes(b.section);
-    const quality=Math.min(10,words.size)+2*dates+freshness+2*Number(issuerPair)
+    const hints=[a,b].map(p=>deskInfo.get(p.section)).filter(Boolean);
+    const gapBonus=Number(hints.some(x=>gaps.missing_topics.includes(x.topic)))+
+      Number(hints.some(x=>gaps.missing_regions.includes(x.region)));
+    const quality=gapBonus+Math.min(10,words.size)+2*dates+freshness+2*Number(issuerPair)
       -Number(a.wires.length>0)-Number(b.wires.length>0);
     const specific=[...words].reduce((s,w)=>s+2/pagesByTerm.get(w),0);
     const headingA=contentWords(a.heading),headingB=contentWords(b.heading);
@@ -673,6 +692,10 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
   console.log('Before AI. '+report.checked+' article checks, '+fresh+' readable pages, '+
     selected.size+' usable pages, '+pairs.length+' candidate pairs.');
   stats.pairs=pairs.length;
+  const used=new Set();
+  for(const pair of pairs)if(pair.every(id=>!used.has(id)))pair.forEach(id=>used.add(id));
+  stats.disjoint=used.size/2;
+  console.log('Non-overlapping candidate pairs: '+stats.disjoint+'. These still require independent review.');
   const releaseIDs=new Set(releases.map(p=>selected.get(p.url)?.id).filter(Boolean));
   console.log('Issuer feeds. '+feeds.length+' selected, '+releases.length+' readable articles, '+
     pairs.filter(ids=>ids.some(id=>releaseIDs.has(id))).length+
