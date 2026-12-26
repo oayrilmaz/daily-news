@@ -180,6 +180,7 @@ def dates_for(raw):
 
 VOID = set("area base br col embed hr img input link meta param source track wbr".split())
 IGNORE = set("aside nav header footer form template noscript script style svg figure dialog iframe button".split())
+MODIFICATION = re.compile(r"(?<![a-z0-9])(?:last[-_ ]?|date[-_ ]?)?(?:modified|updated)(?![a-z0-9])", re.I)
 JUNK = re.compile(r"(?:^|[ _-])(?:related|recommendations?|comments?|menu|sponsor(?:ed)?|share|teaser|promo|newsletter|sidebar|advertisement|cookie|hidden|visually-hidden)(?:$|[ _-])", re.I)
 GATED = re.compile(r"(?:subscribe|sign in|log in|register|become a subscriber) (?:now )?to (?:keep |continue )?(?:read|view|access)|(?:for|available to) (?:our )?subscribers only|verify (?:that )?you are (?:a )?human|access denied|just a moment\.\.\.|enable javascript and cookies|captcha verification|please disable your ad blocker", re.I)
 
@@ -221,6 +222,7 @@ class Article(HTMLParser):
         self.visible, self.restricted, self.og_heading = [], False, ""
         self.heading_start, self.heading_end = None, None
         self.date_label, self.visible_dates = None, []
+        self.modified_depth, self.modified_labels = None, set()
         self.credits, self.credit_depth, self.credit_parts = [], None, []
 
     def ignore_tag(self, tag):
@@ -230,6 +232,10 @@ class Article(HTMLParser):
         a = {k: v or "" for k, v in attrs}
         name = (a.get("name") or a.get("property") or a.get("itemprop") or "").lower()
         content = a.get("content", "")
+        # An edit to an older report is not a new publication. A generic
+        # timestamp class is frequently used on both clocks in a masthead.
+        modified = self.modified_depth is not None or bool(MODIFICATION.search(
+            " ".join(a.get(k, "") for k in ("name", "property", "itemprop", "id", "class", "aria-label"))))
         if tag == "meta":
             if name in ("author", "article:author", "byl", "byline", "parsely-author", "dc.creator", "creator"):
                 self.credits.append(content[:600])
@@ -239,11 +245,11 @@ class Article(HTMLParser):
                     name in ("tdm-reservation", "tdm:reservation") and content == "1") or (
                     name == "isaccessibleforfree" and content.lower() == "false"):
                 self.restricted = True
-            if name in ("article:published_time", "datepublished", "parsely-pub-date", "publication_date", "publicationdate", "date_published", "dcterms.issued", "citation_publication_date", "reldate"):
+            if not modified and name in ("article:published_time", "datepublished", "parsely-pub-date", "publication_date", "publicationdate", "date_published", "dcterms.issued", "citation_publication_date", "reldate"):
                 self.dates.append(content)
         if tag == "link" and "canonical" in a.get("rel", "").lower().split():
             self.canonical = a.get("href", "")
-        if tag == "time" and ("pubdate" in a or name == "datepublished"):
+        if not modified and tag == "time" and ("pubdate" in a or name == "datepublished"):
             self.dates.append(a.get("datetime"))
         if tag == "script" and a.get("type", "").lower() == "application/ld+json":
             self.jsonld = []
@@ -262,6 +268,10 @@ class Article(HTMLParser):
                         re.search(r"(?:^| )(?:sf-detail-body|article-body|article__body|post-content|story-body|entry-content)(?:$| )", markers, re.I))
         rank = 2 if tag == "article" or article_body else 1 if tag == "main" or a.get("role") == "main" else 0
         self.stack.append((tag, skip, rank))
+        if modified and self.modified_depth is None and tag in ("span", "div", "time", "small", "p"):
+            self.modified_depth = len(self.stack)
+            # A nested dateModified must also disqualify its wrapping timestamp.
+            self.date_label = None
         if (self.credit_depth is None and tag not in ("script","style","template","figure","nav") and
                 not any(t in ("aside","figure","nav","template","script","style","noscript")
                         or (hidden and t != "header") for t, hidden, _ in self.stack[:-1]) and
@@ -270,12 +280,10 @@ class Article(HTMLParser):
             # A masthead may be excluded from article text but still contain
             # its attribution. Never add this information to body passages.
             self.credit_depth, self.credit_parts = len(self.stack), []
-        if (not skip and tag in ("span", "div", "time") and
+        if (not skip and not modified and tag in ("span", "div", "time") and
                 re.search(r"(?:^| )(?:timestamp|published-date|date-published|publication-date|article-date|published|pub-date)(?:$| )", markers, re.I)):
             stamp = a.get("datetime") if tag == "time" else None
             self.date_label = (len(self.stack), [], stamp)
-            if stamp:
-                self.visible_dates.append(stamp)
         if not skip and tag == "p":
             self.p = []
         if not skip and not self.heading and (tag == "h1" or (self.fed_release and tag == "h3")):
@@ -296,6 +304,8 @@ class Article(HTMLParser):
             self.p.append(s)
         if self.h is not None:
             self.h.append(s)
+        if self.modified_depth is not None:
+            self.modified_labels.add(len(self.visible))
         self.visible.append(s)
 
     def handle_endtag(self, tag):
@@ -327,11 +337,15 @@ class Article(HTMLParser):
             self.p = None
         for i in range(len(self.stack)-1, -1, -1):
             if self.stack[i][0] == tag:
+                if self.modified_depth is not None and self.modified_depth >= i+1:
+                    self.modified_depth = None
                 if self.credit_depth and self.credit_depth >= i+1:
                     self.credits.append(tidy(" ".join(self.credit_parts)))
                     self.credit_depth, self.credit_parts = None, []
                 if self.date_label and self.date_label[0] >= i+1:
                     label = tidy("".join(self.date_label[1]))
+                    if self.date_label[2] and not MODIFICATION.search(label):
+                        self.visible_dates.append(self.date_label[2])
                     for fmt in ("%d %B %Y", "%B %d, %Y", "%b %d, %Y", "%d %b %Y", "%Y-%m-%d"):
                         try:
                             day = dt.datetime.strptime(label, fmt).date().isoformat()
@@ -361,12 +375,14 @@ def issuer_dateline(url, doc):
         return None
     # Look at separate visible labels, never a date embedded in a sentence,
     # inferred from a URL, or supplied by an XML feed.
-    labels = doc.visible[doc.heading_end:doc.heading_end+40]
+    def datelines(start, end):
+        return [s for i, s in enumerate(doc.visible[start:end], start) if i not in doc.modified_labels]
+    labels = datelines(doc.heading_end, doc.heading_end+40)
     after = [s for text in labels if (s := tidy(text))][:11]
     if not after:
         return None
     if doc.fed_release:
-        before = doc.visible[max(0, doc.heading_start-6):doc.heading_start]
+        before = datelines(max(0, doc.heading_start-6), doc.heading_start)
         previous = next((tidy(s) for s in reversed(before) if s.strip()), "")
         match = re.fullmatch(r"([A-Za-z]+ \d{1,2}, \d{4})", previous)
     elif url.startswith("https://www.sec.gov/newsroom/press-releases/"):
