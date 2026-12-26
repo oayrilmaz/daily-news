@@ -22,7 +22,7 @@ test('Desk articles have separate labels, event dates, links and no automated ap
   assert.equal(regions(todayRows).size,7);
   assert.equal(dec23.length,12);
   assert.equal(new Set(dec23.flatMap(row=>row.paragraphs.map(p=>p.text))).size,24);
-  assert.equal(new Set(allRows.map(x=>x.share)).size,36);
+  assert.equal(new Set(allRows.map(x=>x.share)).size,48);
   for(const row of allRows){
     assert.equal(readFileSync(root+row.share,'utf8').replace(/\r\n/g,'\n'),page(row));
     assert.equal(row.evidence,undefined);
@@ -97,7 +97,7 @@ test('new and previous editions retain their publication times and survive an un
   invalid='';
   assert.deepEqual(await W.read(true,at),todayRows);
   for(const file of ['index.html','cosmos-next.html'])
-    assert.match(readFileSync(root+file,'utf8'),/ptd-world\.js\?v=6/);
+    assert.match(readFileSync(root+file,'utf8'),/ptd-world\.js\?v=7/);
 });
 
 test('December 23 briefing keeps the reviewed articles and both older editions accessible',async t=>{
@@ -252,4 +252,19 @@ test('Top counts, lost feeds and dated fallback never submit the private questio
   assert.match(f.box.children[0].textContent,/could not be loaded/);
   assert.equal(f.box.children[2].href,'/');
   assert.ok(f.urls.every(([u,m,b])=>u.startsWith('/data/')&&!m&&!b));
+});
+
+test('December 26 edition keeps December 25 event dates distinct from publication and protects the older issues', async t=>{
+  const edition=allRows.filter(x=>x.edition==='ptd_world_20261226');
+  assert.equal(edition.length,12);
+  assert.equal(edition.filter(x=>x.event_date==='2026-12-25').length,7);
+  assert.equal(edition.filter(x=>x.event_date==='2026-12-26').length,5);
+  assert.equal(new Set(edition.flatMap(x=>x.paragraphs.map(p=>p.text))).size,24);
+  const at=Date.parse(edition[0].as_of);
+  assert(edition.every(x=>x.as_of.startsWith('2026-12-26T')&&W.time(x)===at));
+  t.mock.method(globalThis,'fetch',async path=>new Response(readFileSync(root+path,'utf8')));
+  assert.deepEqual(await W.read(true,at),[...edition,...dec23,...todayRows,...rows]);
+  assert.deepEqual(await W.read(true,at-600000),[...dec23,...todayRows,...rows]);
+  const mix=W.merge(JSON.parse(readFileSync(root+'/data/ptd-ai-news.json','utf8')).items.filter(n=>W.time(n)<=at),allRows);
+  assert(edition.every(x=>mix.some(n=>n.share===x.share)));
 });
