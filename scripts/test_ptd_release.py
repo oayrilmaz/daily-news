@@ -13,6 +13,7 @@ from ptd_slot import choose, recovery_available, job_log, UTC, dt, skipped_note
 
 
 DESK_EDITIONS = {
+    'data/ptd-world-20261226.json': ('2026-12-26', 'a07e674d568c22852d76ee4a870951ef81b743bf70f80a9cce902c55f8d23114'),
     'data/ptd-world-20261223.json': ('2026-12-23', '3d1fb47e156235f551d6274b2bb96e4057d45a229fa95470ae26f922653bf76a'),
     'data/ptd-world-briefs.json': ('2026-12-21', '784e06186c213fe93fac03dc1fbe8e25c2f0f3b91d62798f5799173f3d8e73ea'),
     'data/ptd-world-20261222.json': ('2026-12-22', '6c8da3f9bf07445dbcb422d2df0c3daaf6725f2ab14daf4700bd50e9eb60f48d'),
