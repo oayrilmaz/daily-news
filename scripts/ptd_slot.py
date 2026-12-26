@@ -32,6 +32,20 @@ def daily_count(items, now):
     return len(daily_items(items, now))
 
 
+def previous_edition(rows, run_id, now, items):
+    """Audit yesterday once, independently of today's publishing allowance."""
+    midnight = now.astimezone(EASTERN).replace(hour=0, minute=0, second=0, microsecond=0)
+    first = min((row for row in rows if row["event"] == "schedule" and
+                 row["head_branch"] == "main" and midnight <= instant(row["created_at"]) <= now),
+                key=lambda row: row["id"], default=None)
+    if not first or first["id"] != run_id or first["run_attempt"] != 1:
+        return None
+    # An Eastern day can be 23 or 25 hours. Use the actual local boundary.
+    end = midnight.astimezone(UTC) - dt.timedelta(microseconds=1)
+    count = daily_count(items, end)
+    return end.astimezone(EASTERN).date(), count
+
+
 def choose(rows, run_id, now, *, count, attempt=1, missing_topics=False):
     """Six cron opportunities. Each consumes at most two requests, even on error.
 
@@ -107,6 +121,16 @@ def main():
     note += (f"Running {mode}." if mode else "Skipping a completed, duplicate or expired slot. No AI call.")
     print(note)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+        closed = previous_edition(rows, run_id, now, feed["items"]) if rows is not None else None
+        if closed:
+            date, total = closed
+            message = f"{date} Eastern closed with {total}/{TARGET} reviewed original articles in main."
+            if total < TARGET:
+                message += f" Shortfall of {TARGET-total}."
+                print("::warning title=PTD Today missed daily goal::" + message)
+            else:
+                print(message)
+            print(message + "\n", file=f)
         print(note, file=f)
     if not mode and count < TARGET:
         print("::error title=PTD Today below daily goal::" + note)

@@ -28,7 +28,7 @@ export function progress(items,now){
 const desks=[
   ['World affairs','Europe','www.rte.ie/news/world/','www.euractiv.com/news/','www.euronews.com/my-europe',
     'www.brusselstimes.com/world','www.irishexaminer.com/world/','www.thejournal.ie/world/','www.swissinfo.ch/eng/world/'],
-  ['Politics','Asia','www.hindustantimes.com/world-news','www.indiatoday.in/world','www.thehansindia.com/news/international',
+  ['Politics','Asia','www.thehansindia.com/news/international',
     'www.thenews.com.pk/latest/world','tribune.com.pk/world','www.bangkokpost.com/world','www.khmertimeskh.com/category/world/'],
   ['World affairs','Middle East','www.jpost.com/middle-east','www.middleeasteye.net/news','www.al-monitor.com/originals',
     'www.turkiyetoday.com/world/','www.newarab.com/news','www.jordantimes.com/news/region'],
@@ -66,12 +66,25 @@ const desks=[
   ['Travel & lifestyle','','thepointsguy.com/news/','www.travelpulse.com/news/airlines-airports','www.lonelyplanet.com/news','www.travelandtourworld.com/news/'],
   ['Other news','','www.goodnewsnetwork.org/category/news/','www.smithsonianmag.com/smart-news/','www.atlasobscura.com/articles']
 ];
+// Keep the two proven general newsrooms on the same beat. The two world
+// slots every six scans are staggered between primary and recovery runs.
+const world=['World affairs','world-news','world'];
+const pairedBeats=[
+  ['Business & economy','business','business'],
+  ['Technology','technology','technology'],
+  ['Education','education','education-today'],
+  ['Arts & entertainment','entertainment','entertainment'],
+  ['Society & law','india-news','india']
+];
+const pairedURLs=([,ht,it])=>['https://www.hindustantimes.com/'+ht,'https://www.indiatoday.in/'+it];
 // Successful public reads from independent coverage checks get first look.
 // Robots, paywall, canonical, date and independence checks still apply each time.
 const recentReaders=new Set(['www.rte.ie','www.indiatoday.in','www.hindustantimes.com','www.jpost.com','www.middleeasteye.net',
   'punchng.com','www.jamaicaobserver.com','www.cricket.com.au','www.icc-cricket.com','www.goal.com','phys.org',
   'www.power-technology.com','www.renewableenergyworld.com','www.nme.com','simpleflying.com']);
 export const deskInfo=new Map(desks.flatMap(([topic,region,...urls])=>urls.map(path=>['https://'+path,{topic,region}])));
+for(const beat of [world,...pairedBeats])for(const url of pairedURLs(beat))
+  deskInfo.set(url,{topic:beat[0],region:'Asia'});
 export const deskHosts=[...new Set([...deskInfo.keys()].map(u=>new URL(u).hostname.replace(/^www\./,'')))];
 
 export function specialists(now,backup,gaps,sections,available){
@@ -83,7 +96,11 @@ export function specialists(now,backup,gaps,sections,available){
       index:(i+rotation)%desks.length,urls:urlsInOrder.map(p=>'https://'+p).sort((a,b)=>
         Number(recentReaders.has(new URL(b).hostname))-Number(recentReaders.has(new URL(a).hostname)))};
   }).sort((a,b)=>b.weight-a.weight||a.index-b.index);
-  const list=[];
+  const missing=pairedBeats.filter(([topic])=>gaps.missing_topics.includes(topic));
+  const turn=rotation-Math.floor(rotation/3)-1;
+  const beat=rotation%3===0||!missing.length?world:missing[turn%missing.length];
+  const list=pairedURLs(beat).filter(url=>!taken.has(new URL(url).hostname)&&available(url));
+  for(const url of list)taken.add(new URL(url).hostname);
   // Two peers per subject before a third. Previously covered desks rotate
   // behind gaps, but are still eligible to report important new developments.
   for(let round=0;round<8;round++)for(const group of groups){
@@ -93,4 +110,25 @@ export function specialists(now,backup,gaps,sections,available){
     if(list.length===64)return list;
   }
   return list;
+}
+
+// Input has already passed body matching, ownership, wire, duplication and
+// date checks. Reserve at most one disjoint, high-ranked lead per missing
+// subject before trimming the candidate list. The desk is only a hint.
+export function prioritizeGaps(options,gaps){
+  const missing=new Set(gaps.missing_topics),used=new Set(),reserved=new Set();
+  for(const option of options){
+    if(!missing.size)break;
+    const {pages,words}=option;
+    if(words.size<2||pages.some(p=>used.has(p.url)))continue;
+    const hints=pages.map(p=>deskInfo.get(p.section)).filter(Boolean);
+    const topic=hints[0]?.topic;
+    if(!missing.has(topic)||hints.some(h=>h.topic!==topic))continue;
+    // One specialist plus a general report needs stronger direct overlap.
+    if(hints.length===1&&words.size<3)continue;
+    reserved.add(option);
+    missing.delete(topic);
+    for(const p of pages)used.add(p.url);
+  }
+  return [...Array.from(reserved,o=>({...o,reserved:true})),...options.filter(o=>!reserved.has(o))];
 }

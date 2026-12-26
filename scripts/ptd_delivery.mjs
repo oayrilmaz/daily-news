@@ -11,9 +11,15 @@ import {TARGET,editionDay as day,progress} from './ptd_coverage.mjs';
 import {page} from './ptd_verified_news.mjs';
 
 const origin='https://ptdtoday.com',file='data/ptd-ai-news.json';
+const {subjects,byCode}=globalThis.PTDCatalog;
+// A single unusable row makes the reader reject the whole feed, even when
+// the new permalinks work. Check the same catalogue and text constraints.
+const readable=item=>isOriginal(item)&&item.title.trim()&&item.summary.trim()&&
+  item.paragraphs.every(p=>p.text.trim())&&subjects.includes(item.category)&&
+  item.countries.every(code=>byCode.has(code))&&Number.isFinite(Date.parse(item.published_at));
+const unique=items=>new Set(items.map(x=>x.id)).size===items.length;
 const valid=feed=>feed?.version===1&&feed.public_only===true&&feed.edition===edition&&
-  Array.isArray(feed.items)&&feed.items.length>0&&feed.items.every(isOriginal)&&
-  new Set(feed.items.map(x=>x.id)).size===feed.items.length;
+  Array.isArray(feed.items)&&feed.items.length>0&&feed.items.every(readable)&&unique(feed.items);
 
 export function addedStories(before,after){
   if(!valid(before)||!valid(after))throw Error('Invalid local edition.');
@@ -38,11 +44,16 @@ async function download(path){
 }
 
 export async function verifyDelivery(expected,{read=download,now=Date.now()}={}){
-  if(!expected.length||!expected.every(isOriginal))throw Error('Invalid expected stories.');
+  if(!expected.length||!expected.every(readable)||!unique(expected))throw Error('Invalid expected stories.');
   const feed=JSON.parse(await read('/'+file));
-  if(!valid(feed))throw Error('Invalid live feed.');
+  if(!valid(feed)||feed.items.some(x=>Date.parse(x.published_at)>now+300000))throw Error('Invalid live feed.');
   const byId=new Map(feed.items.map(x=>[x.id,x]));
   if(expected.some(x=>!isDeepStrictEqual(byId.get(x.id),x)))throw Error('Live feed is missing the approved edition.');
+  // Every live row counted today needs an exact approved local record and a
+  // successful page check. A stale checkout must not certify unseen stories.
+  const ids=new Set(expected.map(x=>x.id)),today=day(now);
+  if(feed.items.some(x=>day(x.published_at)===today&&!ids.has(x.id)))
+    throw Error('Unexpected article in the live edition.');
   await Promise.all(expected.map(async item=>{
     const actual=await read(item.share), html=page(item);
     // Ignore CDN additions outside the story. A 200 response, redirect to
@@ -51,7 +62,7 @@ export async function verifyDelivery(expected,{read=download,now=Date.now()}={})
     if(!body||!actual.includes(body)||!actual.includes('<meta name="ptd-article-id" content="'+item.share+'">'))
       throw Error('Public article does not match approved story.');
   }));
-  const state=progress(feed.items,now);
+  const state=progress(expected,now);
   return {verified:expected.length,today:state.count,date:state.day,remaining:state.remaining,
     missingTopics:state.missing_topics,missingRegions:state.missing_regions};
 }

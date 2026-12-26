@@ -11,7 +11,7 @@ import {fileURLToPath} from 'node:url';
 import '../assets/ptd-catalog.js';
 import {readBriefing,reviewedBrief} from './ptd_briefing.mjs';
 import {edition, publicProblem, publicItem, sourceKey, isOriginal, diversePairs} from './ptd_original.mjs';
-import {TARGET,progress as dailyProgress,specialists,deskInfo,deskHosts} from './ptd_coverage.mjs';
+import {TARGET,progress as dailyProgress,specialists,deskInfo,deskHosts,prioritizeGaps} from './ptd_coverage.mjs';
 const ROOT=dirname(dirname(fileURLToPath(import.meta.url))), ORIGIN='https://ptdtoday.com', IMAGE=ORIGIN+'/assets/ptd-share-v3.png';
 const {subjects,byCode}=globalThis.PTDCatalog;
 export const EVIDENCE='source_review_v2';
@@ -253,6 +253,9 @@ export function validate(d,seen,prior,now,onReject=()=>{}){
     const h=seen.get(s.url)?.title;
     if(h&&(similar(title,h)>.82||norm(h).length>=7&&norm(prose).join(' ').includes(norm(h).join(' '))))return reject('source wording');
   }
+  const body=norm(paragraphs.map(p=>p.text).join(' ')).join(' ');
+  if(prior.some(p=>p.event_date===d.event_date&&Array.isArray(p.paragraphs)&&
+       norm(p.paragraphs.map(x=>x.text).join(' ')).join(' ')===body))return reject('already covered');
   if(prior.some(p=>similar(title,p.title)>.68||p.sources?.some(s=>sources.some(r=>r.url===urlKey(s.url)))))return reject('already covered');
   return {title,event_date:d.event_date,place,category:d.topic,countries:d.countries,sources,paragraphs,why_it_matters:why,why_refs:d.why_refs};
 }
@@ -551,7 +554,7 @@ function orderForWriter(options){
   return [...first,...extra,...ranked.slice(DRAFT_LIMIT).filter(p=>!extra.includes(p))];
 }
 
-export async function preflight(prior,now,collect=discoverPages,stats={},backup=false,history=null){
+async function readScan(prior,now,collect,backup,history){
   const plan=sectionPlan(now,backup);
   const available=url=>!history?.stopped.has(new URL(url).hostname);
   const sections=plan.sections.filter(available);
@@ -583,9 +586,7 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
   const pages=[...report.pages], bound=new Set();
   const feeds=sections.filter(url=>/\/feeds\/|\/rss\/|\.rss$/.test(url));
   const releases=pages.filter(p=>feeds.includes(p?.section));
-  stats.checked=report.checked;
-  stats.readable=pages.length;
-  stats.issuers=releases.length;
+
   for(const p of pages){
     if(!p||!indexes.includes(p.section)||p.status!=='read'||!Array.isArray(p.wires)||
        !p.url||urlKey(p.url)!==p.url||p.url===p.section||new URL(p.url).origin!==new URL(p.section).origin||
@@ -602,6 +603,64 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
     for(const key of report.attempted_keys)history.attempted.add(key);
     for(const site of report.sites)if(site.stopped)history.stopped.add(new URL(site.section).hostname);
   }
+  for(const ab of report.pairs){
+    if(!Array.isArray(ab)||ab.length!==2||ab[0]===ab[1]||!ab.every(i=>Number.isInteger(i)&&pages[i]))
+      stop('Invalid discovery pair.');
+  }
+  return {available,report,pages,exclude,feeds,releases,national,gaps};
+}
+
+// Combine discovery before spending either scheduled request. Both scans have
+// independently passed section, article, date, body and robots checks. Never
+// forward a repeat address, a declined host or an already used source.
+async function collectPool(prior,now,collect,backup){
+  const memory={attempted:new Set(),stopped:new Set()};
+  const first=await readScan(prior,now,collect,backup,memory);
+  let second;
+  try{second=await readScan(prior,now,collect,!backup,memory);}
+  catch(error){
+    if(!(error instanceof EmptyEdition)||!first.report.pairs.length)throw error;
+    return first;
+  }
+  const pages=[],pairs=[],urls=new Set(),bodies=new Set();
+  let split=0;
+  for(const scan of [first,second]){
+    const map=new Map();
+    for(const [i,p] of scan.pages.entries()){
+      if(!first.available(p.url)||scan.exclude.has(sourceKey(p.url))||urls.has(p.url))continue;
+      const body=norm(p.lines.join(' ')).join(' ');
+      if(scan===second&&bodies.has(body))continue;
+      if(scan===first)bodies.add(body);
+      map.set(i,pages.length);pages.push(p);urls.add(p.url);
+    }
+    for(const [i,j] of scan.report.pairs)if(map.has(i)&&map.has(j))pairs.push([map.get(i),map.get(j)]);
+    if(scan===first)split=pages.length;
+  }
+  if(split&&split<pages.length)pairs.push(...crossMatches(pages,split));
+  console.log('Combined two source scans before drafting. '+split+' + '+(pages.length-split)+' eligible pages.');
+  return {...first,pages,split,report:{pairs,checked:first.report.checked+second.report.checked},
+    feeds:uniq([...first.feeds,...second.feeds]),national:{...first.national,...second.national},
+    releases:pages.filter(p=>first.releases.includes(p)||second.releases.includes(p))};
+}
+
+function crossMatches(pages,fresh){
+  const rows=pages.map(({heading,lines,section})=>({heading,lines,section}));
+  const matches=useReader(discoverHelper,{rows,fresh},12000,['--match-only']);
+  if(!Array.isArray(matches)||matches.length>fresh*(rows.length-fresh)||
+     !matches.every(pair=>Array.isArray(pair)&&pair.length===2&&
+      Number.isInteger(pair[0])&&pair[0]>=0&&pair[0]<fresh&&
+      Number.isInteger(pair[1])&&pair[1]>=fresh&&pair[1]<rows.length))
+    stop('Invalid cross-scan match.');
+  return matches;
+}
+
+export async function preflight(prior,now,collect=discoverPages,stats={},backup=false,history=null,pooled=false){
+  const {report,pages,exclude,national,feeds,releases,gaps,available,split}=pooled?
+    await collectPool(prior,now,collect,backup):await readScan(prior,now,collect,backup,history);
+  const bound=new Set(pages.map(p=>p.url));
+  stats.checked=report.checked;
+  stats.readable=pages.length;
+  stats.issuers=releases.length;
   // An article that never reached the writer can still corroborate a NEW
   // report in round two. Reuse only our validated in-memory pages. A source
   // seen by either model, a refused site or a previous edition is ineligible.
@@ -617,13 +676,7 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
     const pending=history.unseen.filter(p=>available(p.url)&&!bound.has(p.url)&&
       !bodies.has(bodyKey(p))&&date(p.date,now,4)&&!prior.used_keys?.includes(sourceKey(p.url)));
     if(pending.length){
-      const rows=[...pages,...pending].map(({heading,lines,section})=>({heading,lines,section}));
-      const matches=useReader(discoverHelper,{rows,fresh},12000,['--match-only']);
-      if(!Array.isArray(matches)||matches.length>fresh*pending.length||
-         !matches.every(pair=>Array.isArray(pair)&&pair.length===2&&
-          Number.isInteger(pair[0])&&pair[0]>=0&&pair[0]<fresh&&
-          Number.isInteger(pair[1])&&pair[1]>=fresh&&pair[1]<rows.length))
-        stop('Invalid cross-scan match.');
+      const matches=crossMatches([...pages,...pending],fresh);
       pages.push(...pending);
       candidates.push(...matches);
       console.log('Matched '+matches.length+' new pairs using '+pending.length+' unused pages from the first scan.');
@@ -671,7 +724,10 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
   }
   // Consider strong, independent events before secondary pairings of the same pages.
   options.sort((a,b)=>b.quality-a.quality);
-  for(const [a,b] of orderForWriter(options.slice(0,128))){
+  const ranked=prioritizeGaps(options,gaps).slice(0,128);
+  const reserved=ranked.filter(o=>o.reserved).map(o=>o.pages);
+  const balanced=orderForWriter(ranked);
+  for(const [a,b] of [...reserved,...balanced.filter(pair=>!reserved.includes(pair))]){
     // Reserve space for at least two whole passages on each new page.
     const need=[a,b].filter(p=>!selected.has(p.url)).reduce((n,p)=>n+minimumRoom(p),0);
     if(need>room||pairs.length>=48){
@@ -694,8 +750,9 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
       return true;
     });
   }
-  const carried=new Set([...selected.values()].filter(p=>!bound.has(p.url)).map(p=>p.id));
-  stats.cross_scan=pairs.filter(pair=>pair.some(id=>carried.has(id))).length;
+  const carried=new Set([...selected.values()].filter(p=>!bound.has(p.url)||
+    (split!==undefined&&pages.slice(split).some(q=>q.url===p.url))).map(p=>p.id));
+  stats.cross_scan=pairs.filter(pair=>pair.filter(id=>carried.has(id)).length===1).length;
   console.log('Cross-scan pairs offered for review. '+stats.cross_scan+'.');
   console.log('Body matching. '+known.size+' cross-publisher matches.'+
     (discarded.summary()?' Removed. '+discarded.summary()+'.':''));
@@ -1106,7 +1163,7 @@ export function targetedResearch(root=ROOT,now=Date.now(),ask=productionRequests
 // If budget remains, use different sources while the Eastern day is short.
 // Prepare in memory and write once. A failed supplement cannot discard good work.
 export async function scheduledPrimary({root=ROOT,clock=Date.now,ask=productionRequests(),collect=discoverPages,
-                                         stats={},onUnused=()=>{},primary=generate}={}){
+                                         stats={},onUnused=()=>{},primary=generate,finalize=false}={}){
   const start=clock(),history={attempted:new Set(),stopped:new Set(),heldTitles:[],approved:[]};
   const inWindow=now=>Math.floor(start/(DAY/3))===Math.floor(now/(DAY/3));
   let recoverySpent=false,first,held;
@@ -1115,7 +1172,7 @@ export async function scheduledPrimary({root=ROOT,clock=Date.now,ask=productionR
       first=await primary(root,start,ask,collect,stats,false,history);
       if(first.skipped)return first;
       const remaining=dailyProgress(first.prior.items,start).remaining;
-      if(first.added.length>=Math.min(remaining,first.limit))return writeEdition(root,first);
+      if(first.added.length>=Math.min(remaining,first.limit))return writeEdition(root,first,finalize?clock():undefined);
     }catch(error){
       if(!(error instanceof EmptyEdition))throw error;
       held=error;
@@ -1124,7 +1181,7 @@ export async function scheduledPrimary({root=ROOT,clock=Date.now,ask=productionR
     // Leave enough time in the 25-minute job for discovery and two calls.
     if(!inWindow(now)||now-start>=8*60000||ask.remaining?.()<2){
       if(held)throw held;
-      return writeEdition(root,first);
+      return writeEdition(root,first,finalize?clock():undefined);
     }
     if(first){
       history.approved=first.added;
@@ -1144,7 +1201,7 @@ export async function scheduledPrimary({root=ROOT,clock=Date.now,ask=productionR
       console.log('Keeping the first approved articles. '+(error instanceof NewsStop?error.message:'Additional research unavailable.'));
       result=first;
     }
-    return writeEdition(root,result);
+    return writeEdition(root,result,finalize?clock():undefined);
   }catch(error){
     if(!recoverySpent)onUnused();
     throw error;
@@ -1173,8 +1230,13 @@ export async function runEdition({root=ROOT,clock=Date.now,collect=discoverPages
     return sender(...args);
   };
   closed.remaining=()=>Math.min(allowance-calls,sender.remaining?.()??allowance);
+  if(scheduled){
+    const prepared=await generate(root,start,closed,collect,stats,backup,{approved:[],heldTitles:[]},
+      prior=>preflight(prior,start,collect,stats,backup,null,true));
+    return prepared.skipped?prepared:writeEdition(root,prepared,clock());
+  }
   if(preview||backup)return generate(root,start,closed,collect,stats,backup);
-  return scheduledPrimary({root,clock,ask:closed,collect,stats,onUnused});
+  return scheduledPrimary({root,clock,ask:closed,collect,stats,onUnused,finalize:true});
 }
 
 // An explicit diagnostic uses the same reader and duplicate protections.
@@ -1346,7 +1408,16 @@ async function publishEdition(root,now,provider,stats={},history=null){
   return history?prepared:writeEdition(root,prepared);
 }
 
-function writeEdition(root,{added,prior,day,runs,limit}){
+function writeEdition(root,{added,prior,day,runs,limit},finalized){
+  // Discovery can begin on the previous Eastern day. Only newly approved
+  // stories take the final publication timestamp. The archive is immutable.
+  if(finalized!==undefined){
+    const current=dailyProgress(prior.items,finalized);
+    day=current.day;
+    runs=prior.verified_run_day===day?(prior.verified_runs_today||0):0;
+    limit=Math.min(LIMIT,DAILY-current.count);
+    added=added.map(story=>({...story,published_at:new Date(finalized).toISOString()}));
+  }
   if(!added.length||added.length>limit||new Set(added.map(a=>a.id)).size!==added.length)
     stop('Invalid combined edition.');
   const local=added.filter(x=>x.countries.length===1);
@@ -1379,10 +1450,8 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   const stats={};
   try{
     if(process.argv[2]==='--check-sources'&&process.argv.length===3){
-      const rounds=await checkSources();
-      const total=rounds.reduce((n,x)=>n+(x.pairs||0),0);
-      console.log('Source check. '+total+' candidate pairs across '+rounds.length+' scans. No AI calls or website writes. Editorial approval remains untested.');
-      if(!total)hold('No matched sources in either scan.');
+      await preflight(readPrior(ROOT),Date.now(),discoverPages,stats,false,null,true);
+      console.log('Source check. '+stats.pairs+' candidate pairs in the scheduled writer input. No AI calls or website writes. Editorial approval remains untested.');
     }else if(process.argv.length===2){
       const backup=process.env.PTD_NEWS_BACKUP==='1';
       const preview=process.env.PTD_PREVIEW_REPORT==='1';

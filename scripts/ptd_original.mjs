@@ -6,6 +6,23 @@ export const sourceKey=url=>createHash('sha256').update(url).digest('hex');
 
 const media = /\b(?:reuters|a\s*\.?\s*p\.?\s+news|associated press|agence france[ -]presse|afp|upi|xinhua|anadolu|yonhap|bloomberg|the guardian|the daily star|the verge|the hindu|hurriyet daily news|hürriyet daily news|daily sabah|dhaka tribune|geo news|global news canada|sbs news|the japan times|the jordan times|the straits times|the bangkok post|the new york post|the economist|the independent|sciencenews|science news|the telegraph|the times of london|the jakarta post|the korea times|premium times|politico|axios|nyt|wsj|nhk|cbc|swissinfo|rappler|news24|vnexpress|global voices|channel news asia|al[ -]?jazeera|korea herald|france\s?24|euronews|africanews|cnbc|msnbc|abc news|cbs news|nbc news|fox news|bbc|cnn|pbs|npr|sky sports|sky news|espn|techcrunch|ars technica|south china morning post|washington post|new york times|financial times|wall street journal|el pa[ií]s|channel news ?asia|indian express|kyiv independent|straits times|arab news|times of india|yahoo news|reddit|youtube|stack exchange|tiktok|instagram|facebook|twitter|linkedin|whatsapp|social media|news agency|wire service|news outlet|broadcaster|newspaper|media reports?|press reports?|according to|as reported|reported by|citing|told reporters|reports? (?:describe|say|said|show)|press release)\b|\b(?:AP|DW|CNA|TRT|EFE|AFP|PA Media)\b|(?:https?:|www\.|[\p{L}\d-]+\.(?:com|org|net|edu|gov|int|info|io|co|news|uk|au|de|fr|in|it|tv|ca)\b|\[\s*\d+|[<>@]|[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff])/iu;
 
+// A publisher's first DNS label can also be an ordinary subject word.
+// For these hosts look for the actual brand or an explicit outlet credit.
+// URL, linked-copy and attribution checks above this per-source check still apply.
+const outletNames=new Map([
+  ['goal.com',/\bgoal\s*(?:dot\s*com|news|journalists?|reporters?)\b/i],
+  ['cricket.com.au',/\bcricket\s*dot\s*com\s*dot\s*au\b/i],
+  ['cricket.com',/\bcricket\s*dot\s*com\b/i],
+  ['finance.yahoo.com',/\byahoo\s*finance\b/i],
+  ['news.mongabay.com',/\bmongabay\b/i],
+  ['phys.org',/\bphys\s*dot\s*org\b/i],
+  ['standard.co.uk',/\b(?:the|evening|london)\s*standard\b/i],
+  ['citizen.co.za',/\bthe\s*citizen\b/i],
+  ['citizen.digital',/\bcitizen\s*(?:digital|tv)\b/i],
+  ['independent.co.uk',/\bthe\s*independent\b/i],
+  ['thenews.com.pk',/\bthe\s*news\s*international\b/i],
+  ['consequence.net',/\bconsequence\s*(?:of\s*sound|dot\s*net)\b/i]
+]);
 export function outsideCredit(fields,sources=[]){
   const text=fields.join(' ').normalize('NFKC').replace(/\s+/gu,' ');
   if(media.test(text)||/\b(?:A\.P\.|B\.B\.C\.|C\.N\.N\.|[A-Z][\p{L}-]+(?:\s+[A-Z][\p{L}-]+){0,3}\s+(?:reports?|reported|writes?|wrote|told|confirmed to))\b/u.test(text))return true;
@@ -13,7 +30,10 @@ export function outsideCredit(fields,sources=[]){
   // Catch an outlet's name even if the model changes case or spacing.
   return sources.some(({publisher,kind})=>{
     if(kind==='primary')return false;
-    const name=publisher.toLowerCase().replace(/^(?:www|english)\./,'').split('.')[0].replace(/[^a-z0-9]/g,'');
+    const host=publisher.toLowerCase().replace(/^(?:www|english)\./,'');
+    const outlet=outletNames.get(host);
+    if(outlet)return outlet.test(text)||(host==='goal.com'&&/\bGOAL\b/.test(text));
+    const name=host.split('.')[0].replace(/[^a-z0-9]/g,'');
     return name.length>=4 && flat.includes(name);
   });
 }

@@ -192,7 +192,22 @@ def check_slots():
     import os
     import tempfile
     from unittest.mock import patch
-    from ptd_slot import main as schedule, scheduled_history
+    from ptd_slot import main as schedule, scheduled_history, previous_edition
+    # The previous local date, even if an earlier UTC trigger belonged to it.
+    late={**base,'id':'late','published_at':'2026-12-21T04:59:59.999Z'}
+    closed=[late,late,{**late,'id':'brief','type':'world_brief'},base]
+    earlier=[row(70,4),{**row(80,6),'event':'workflow_dispatch'},{**row(90,7),'head_branch':'test'}]
+    assert previous_edition([current,first,*earlier],100,now,closed)==(dt.date(2026,12,20),1)
+    assert previous_edition([current,first],200,now,closed) is None
+    assert previous_edition([{**first,'run_attempt':2}],100,now,closed) is None
+    assert previous_edition([current],200,now,[])==(dt.date(2026,12,20),0)
+    assert previous_edition([current],200,now,[{**late,'id':i} for i in range(12)])[1]==12
+    for month,day,before,after in [(3,8,5,4),(11,1,4,5)]:
+        start=dt.datetime(2026,month,day,before,tzinfo=UTC)
+        end=dt.datetime(2026,month,day+1,after,tzinfo=UTC)
+        stamps=[t.isoformat() for t in (start-dt.timedelta(seconds=1),start,end-dt.timedelta(seconds=1),end)]
+        items=[{**base,'id':t,'published_at':t} for t in stamps]
+        assert previous_edition([{**current,'created_at':end.isoformat()}],200,end,items)==(start.date(),2)
     result=json.dumps({'workflow_runs':[first,current]}).encode()
     with patch('time.sleep'), patch('ptd_slot.subprocess.check_output',
             side_effect=[b'{"workflow_runs":[]}',OSError(),result]) as get:
@@ -218,6 +233,19 @@ def check_slots():
             schedule()
             assert (path/'output').read_text().splitlines()==['publish=true','publish=false','publish=false']
             assert '11 still needed' in (path/'summary').read_text()
+        # A short prior day raises a warning without cancelling today's work.
+        with patch.dict(os.environ,env), patch('ptd_slot.scheduled_history',return_value=[current]), \
+             patch('ptd_slot.choose',return_value='primary'), \
+             patch('ptd_slot.previous_edition',side_effect=[(dt.date(2026,12,20),1),(dt.date(2026,12,21),12)]), \
+             patch('ptd_slot.print',side_effect=lambda *a,**k: print(*a,**k) if 'file' in k else None) as logs:
+            schedule()
+            schedule()
+            assert (path/'output').read_text().splitlines()[-2:]==['publish=true','publish=true']
+            warnings=[str(c.args[0]) for c in logs.call_args_list if str(c.args[0]).startswith('::warning ')]
+            assert len(warnings)==1 and '1/12' in warnings[0] and 'Shortfall of 11' in warnings[0]
+            summary=(path/'summary').read_text()
+            assert '2026-12-20 Eastern closed with 1/12' in summary and 'Shortfall of 11' in summary
+            assert '2026-12-21 Eastern closed with 12/12' in summary
     print('Scheduled window and daily target checks passed.')
 
 

@@ -66,6 +66,7 @@ import {verifyDelivery,addedStories,confirm} from './ptd_delivery.mjs';
 
 test('a successful commit requires new unmodified records and every new article to be publicly readable',async t=>{
   const {news,n}=example(t);
+  n.published_at='2026-12-24T17:00:00.000Z';
   const later={...n,id:'c'.repeat(24),share:'/ai-news/'+'c'.repeat(24)+'.html',published_at:'2026-12-25T00:20:00.000Z'};
   const feed={...news,items:[later,n]};
   assert.deepEqual(addedStories(news,feed),[later]);
@@ -79,7 +80,7 @@ test('a successful commit requires new unmodified records and every new article 
   assert.equal((await local('2026-12-25T04:59:59Z')).today,1);
   assert.equal((await local('2026-12-25T05:00:00Z')).today,0);
   for(const bad of [()=>'OK',()=>article(n),()=>article(later).replace(later.title+'<','Other<')]){
-    await assert.rejects(verifyDelivery([later],{read:path=>path===later.share?bad():read(path)}));
+    await assert.rejects(verifyDelivery([later,n],{read:path=>path===later.share?bad():read(path),now:Date.parse('2026-12-25T19:00:00Z')}),/article does not match/);
   }
   await assert.rejects(verifyDelivery([later],{read:()=>JSON.stringify(news)}));
   await assert.rejects(verifyDelivery([],{read}));
@@ -98,4 +99,57 @@ test('stale public responses permit bounded read-only retries without treating a
   assert.deepEqual(waits,[10,20]);
   await assert.rejects(confirm([n],{read:()=>'<private>',delays:[0]}),
     e=>/Public confirmation failed/.test(e.message)&&!e.message.includes('private'));
+});
+
+test('every same-day row must be approved locally and every corresponding page must work',async t=>{
+  const {news,n,now}=example(t);
+  const items=Array.from({length:12},(_,i)=>{
+    const id=i.toString(16).padStart(24,'0');
+    const summary='The community centre in district '+i+' opened a public reading room.';
+    return {...n,id,share:'/ai-news/'+id+'.html',title:'District '+i+' opens a new reading room',
+      summary,paragraphs:[{text:summary}]};
+  });
+  const paths=new Set();
+  const read=path=>{
+    if(path==='/data/ptd-ai-news.json')return JSON.stringify({...news,items});
+    paths.add(path);
+    return article(items.find(x=>x.share===path));
+  };
+  await assert.rejects(verifyDelivery(items.slice(0,1),{read,now}),/Unexpected article/);
+  await assert.rejects(verifyDelivery([...items,items[0]],{read,now}),/Invalid expected/);
+  await assert.rejects(verifyDelivery(items.map((x,i)=>i===8?{...x,title:'Different local title'}:x),{read,now}),/missing/);
+  await assert.rejects(verifyDelivery(items,{read:path=>path===items[11].share?'':read(path),now}),/article does not match/);
+  paths.clear();
+  const result=await verifyDelivery(items,{read,now});
+  assert.equal(result.today,12);assert.equal(result.remaining,0);
+  assert.equal(result.verified,12);assert.equal(paths.size,12);
+});
+
+test('a malformed historical record that prevents timeline loading also fails delivery',async t=>{
+  const {news,n,now}=example(t);
+  const id='b'.repeat(24);
+  const old={...n,id,share:'/ai-news/'+id+'.html',published_at:new Date(now-86400000).toISOString()};
+  for(const change of [{category:'Invalid category'},{countries:['ZZ']},{title:'  '},
+    {summary:'',paragraphs:[{text:''}]},{paragraphs:[...n.paragraphs,{text:'  '}]},
+    {published_at:new Date(now+301000).toISOString()},{published_at:'2026-99-99T18:00:00Z'}]){
+    const feed={...news,items:[n,{...old,...change}]};
+    await assert.rejects(verifyDelivery([n],{now,read:path=>path===n.share?article(n):JSON.stringify(feed)}),/Invalid live feed/);
+  }
+});
+
+import {outsideCredit} from './ptd_original.mjs';
+test('ordinary subject words are distinct from outlet names and external credits',()=>{
+  for(const [publisher,prose,credit] of [
+    ['goal.com','A late goal won the match.','GOAL covered the fixture.'],
+    ['finance.yahoo.com','Finance ministers gathered in London.','Yahoo Finance covered the meeting.'],
+    ['news.mongabay.com','A new section of forest received protection.','Mongabay covered the vote.'],
+    ['cricket.com.au','The cricket series concluded on Saturday.','Cricket.com.au covered the final.'],
+    ['phys.org','Physicists announced the discovery.','Phys.org covered the results.'],
+    ['standard.co.uk','New air quality standards were adopted.','London Standard covered the vote.']
+  ]){
+    const sources=[{publisher,kind:'reporting'}];
+    assert.equal(outsideCredit([prose],sources),false,publisher);
+    assert.equal(outsideCredit([credit],sources),true,publisher);
+    assert.equal(outsideCredit(['According to a new report, '+prose],sources),true,publisher);
+  }
 });
