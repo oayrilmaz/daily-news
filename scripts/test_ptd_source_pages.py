@@ -440,6 +440,44 @@ class DiscoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(r.Hold,failure):
                 r.extract(html,URL,None,as_of=ANOW)
 
+    def test_update_times_never_stand_in_for_a_missing_publication_date(self):
+        base = PAGE.replace(META, "")
+        for markup in (
+            '<time class="timestamp" itemprop="dateModified" datetime="2026-12-19">December 19, 2026</time>',
+            '<time class="timestamp" property="article:modified_time" datetime="2026-12-19"></time>',
+            '<time class="timestamp" datetime="2026-12-19">Last updated December 19</time>',
+            '<div class="last-updated"><span class="timestamp">December 19, 2026</span></div>',
+            '<span class="published"><time itemprop="dateModified">19 December 2026</time></span>',
+            '<span class="timestamp updated">19 December 2026</span>',
+            '<time pubdate itemprop="dateModified" datetime="2026-12-19"></time>',
+        ):
+            html = base.replace("</h1>", "</h1>"+markup)
+            with self.subTest(markup=markup):
+                with self.assertRaisesRegex(r.Hold, "metadata"):
+                    r.extract(html, URL, None, as_of=ANOW)
+                with self.assertRaisesRegex(r.Hold, "metadata"):
+                    r.extract(html, URL, DAY)
+
+    def test_publication_time_survives_a_second_clock_in_either_order(self):
+        stamp = '<time class="timestamp" datetime="2026-12-18">18 December 2026</time>'
+        edit = '<div class="updated"><time class="timestamp" datetime="2026-12-19">19 December 2026</time></div>'
+        for clocks in [stamp+edit, edit+stamp]:
+            html = PAGE.replace(META, "").replace("</h1>", "</h1>"+clocks)
+            self.assertEqual(r.extract(html, URL, None, as_of=ANOW)["date"], "2026-12-18")
+            with self.assertRaisesRegex(r.Hold, "date_mismatch"):
+                r.extract(html, URL, DAY)
+        old = PAGE.replace(META, META.replace("12-19","12-01")).replace("</h1>", "</h1>"+edit)
+        with self.assertRaisesRegex(r.Hold, "outside_window"):
+            r.extract(old, URL, None, as_of=ANOW)
+
+    def test_modified_stamp_is_not_an_issuer_release_dateline(self):
+        url = "https://www.jpl.nasa.gov/news/sample-release/"
+        label = '<span class="updated">December 19, 2026</span>'
+        html = PAGE.replace(META, "").replace(URL, url).replace("</h1>", "</h1>"+label)
+        with self.assertRaisesRegex(r.Hold, "metadata"):
+            r.extract(html, url, None, as_of=ANOW)
+        self.assertEqual(r.extract(html.replace('class="updated"', ''), url, None, as_of=ANOW)["date"], DAY)
+
     def test_discovery_tries_alternatives_without_reusing_denied_text(self):
         report,calls = scenario()
         self.assertEqual(len(report["pages"]),2)
