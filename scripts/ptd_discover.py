@@ -59,6 +59,27 @@ million billion percent reuters associated agence afp anadolu xinhua
 spokesman spokeswoman information detail available further announcement
 release result development reaction decision called added made make based effort""".split())
 
+# Descriptions of when or how an account was published are not event details.
+GENERAL.update("""morning afternoon evening night weekend overnight daily weekly annual
+day hour month period worldwide foreign north south east west northern southern eastern western
+according confirmed reported reporting saying told wrote speaking published posted explained
+described added announced asked discussed meeting discussion comment statement address talk
+view source journalist outlet media spokesman response concern support relation""".split())
+
+# Normalize only regular inflections of common actions. A match still needs
+# a separate detail about what happened, not merely the same action verb.
+def action_forms(verb):
+    stem = verb.removesuffix("e")
+    return (verb, verb + ("es" if verb.endswith(("ss", "ch")) else "s"), stem + "ed", stem + "ing")
+
+
+VERBS = """approve adopt vote enact pass impose lift suspend close reopen open launch
+delay halt restart expand extend renew evacuate rescue arrest charge land
+damage destroy flood reach defeat sign order reject raise deliver install replace
+repair complete start""".split()
+ACTION = {form: verb for verb in VERBS for form in action_forms(verb)}
+ACTIONS = frozenset(VERBS)
+
 
 def singular(w):
     if len(w) > 4 and w.endswith("ies"):
@@ -73,7 +94,7 @@ def tokens(value):
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
     words = re.findall(r"[a-z]{4,}|[0-9]{2,}", text.casefold())
     words += [w.lower() for w in re.findall(r"\b[A-Z]{2,3}\b", text)]
-    return {singular(w) for w in words if w not in STOP and not re.fullmatch(r"20\d\d", w)}
+    return {ACTION.get(w, singular(w)) for w in words if w not in STOP and not re.fullmatch(r"20\d\d", w)}
 
 
 def specific(terms):
@@ -227,7 +248,9 @@ def overlaps(labels, pages=None):
         # A report can supply names absent from its teaser. Look for these
         # only in links already observed on another approved index.
         for i, p in pages.items():
-            words[i] |= specific(tokens(p["heading"] + " " + " ".join(p["lines"][:2])[:650]))
+            context = p["heading"] + " " + " ".join(p["lines"][:3])[:1100]
+            words[i] |= specific(tokens(context))
+            descriptive[i] |= specific(tokens(" ".join(w for w in context.split() if w.islower())))
     containing = defaultdict(list)
     for index, terms in enumerate(words):
         for term in terms:
@@ -250,10 +273,14 @@ def overlaps(labels, pages=None):
             score *= .35
         # Reward distinctive corroborating names across desks and avoid
         # re-reading a large cluster of nearly identical syndicated leads.
-        score += sum(1 / len(containing[t]) for t in specific(shared))
+        score += sum(1 / len(containing[t]) for t in sorted(specific(shared)))
         detail = specific(shared) & (descriptive[a] | descriptive[b])
         if detail and ratio < .86:
-            score += min(3, len(detail)) + min(1, sum(1 / len(containing[t]) for t in detail))
+            score += min(3, len(detail)) + min(1, sum(1 / len(containing[t]) for t in sorted(detail)))
+            if detail & ACTIONS and detail - ACTIONS - OCCASIONS:
+                score += 3
+            elif not (detail - ACTIONS - OCCASIONS):
+                score *= .5
         elif (descriptive[a] and descriptive[b] and not detail):
             score *= .45
         matches.append((-score, a, b))
@@ -264,18 +291,22 @@ def event_pairs(rows):
     """Rank candidates, never certify reporting independence or a fact."""
     features = []
     for row in rows:
+        paragraphs = [specific(tokens(s)) for s in row["lines"][:6]]
         body = " ".join(row["lines"][:6])
         heading = specific(tokens(row["heading"]))
-        lead = specific(tokens(row["lines"][0]))
-        terms = specific(tokens(body))
+        lead = paragraphs[0]
+        terms = set.union(*paragraphs)
         names = specific(tokens(" ".join(re.findall(r"\b[A-Z][A-Za-z]{2,}\b", body))))
-        features.append((heading, lead, terms, names))
+        # Require related details to appear together in each report. A
+        # background mention several paragraphs away cannot complete a match.
+        windows = [set.union(*paragraphs[i:i+2]) for i in range(max(1, len(paragraphs)-1))]
+        features.append((heading, lead, terms, names, windows))
     pairs = []
     for a, b in combinations(range(len(rows)), 2):
         if rows[a]["section"] == rows[b]["section"]:
             continue
-        ha, la, ta, na = features[a]
-        hb, lb, tb, nb = features[b]
+        ha, la, ta, na, wa = features[a]
+        hb, lb, tb, nb, wb = features[b]
         common = ta & tb
         # Each report must support the connection in visible body text.
         # A shared name alone, or two interesting headlines, cannot do so.
@@ -292,13 +323,20 @@ def event_pairs(rows):
         # politicians, institutions or cities. For leads with only a name
         # in common, check for several shared facts later in the text,
         # including a detail from at least one headline.
-        details = common - names
+        details = common - names - OCCASIONS
         if not (details & focus) and not (details & anchors and len(details) >= 3):
             continue
         if len(focus) < 2 and len(common) < 5:
             continue
+        subjects = details - ACTIONS
+        if not subjects:
+            continue
+        nearby = max((len(shared) for x in wa for y in wb
+                      if (shared := x & y) & subjects and shared & anchors), default=0)
+        if nearby < 3:
+            continue
         score = (3 * min(len(focus), 5) + 2 * min(len(names), 4) +
-                 min(len(anchors), 5) + min(len(common), 10))
+                 min(len(anchors), 5) + min(nearby, 10) + 3 * bool(details & ACTIONS))
         pairs.append((-score, a, b))
     return [(a, b) for _, a, b in sorted(pairs)]
 
@@ -358,6 +396,48 @@ def spread_events(candidates, labels):
         primary.append((a, b))
         used.update(anchors)
     return primary + other
+
+
+def prioritize_reads(pairs, labels, pages, seeds):
+    """Complete a promising unpaired report before opening two new pages.
+
+    Only the other outlet's observed link can be promoted. Prefer a close
+    match including a specific subject, not a person plus a generic verb.
+    Keep lower-confidence leads behind new pairs for breadth.
+    """
+    if not pages:
+        return pairs
+    indexes = list(pages)
+    paired = {indexes[i] for pair in event_pairs(list(pages.values())) for i in pair}
+    context = {}
+    for i, page in pages.items():
+        if i not in paired:
+            text = page["heading"] + " " + " ".join(page["lines"][:3])[:1100]
+            terms = specific(tokens(text))
+            details = specific(tokens(" ".join(w for w in text.split() if w.islower())))
+            context[i] = (terms, details - OCCASIONS - ACTIONS, tokens(page["heading"]))
+
+    initial, confirm, new, other = [], [], [], []
+    promoted = set()
+    for pair in pairs:
+        a, b = pair
+        if b in pages:
+            a, b = b, a
+        if a not in pages:
+            new.append(pair)
+            continue
+        if a in seeds:
+            initial.append(pair)
+            continue
+        if a in context and a not in promoted and len(promoted) < 2:
+            terms, details, heading = context[a]
+            lead = tokens(labels[b])
+            if lead != heading and len(terms & lead) >= 3 and details & lead:
+                promoted.add(a)
+                confirm.append(pair)
+                continue
+        other.append(pair)
+    return initial + confirm + new + other
 
 
 def follow_up_matches(pairs, labels, pages):
@@ -493,17 +573,12 @@ def discover(request):
                     if len(wave) >= 4:
                         break
 
-            def priority(pair):
-                if any(i in pages and i in seeds for i in pair):
-                    return -1
-                return sum(i in pages for i in pair)
-
             reserve = third_accounts(leads, pages, checked, candidates)
             usable = [(a,b) for a,b in candidates if leads[a][0] is not leads[b][0]
                       and any(i not in checked for i in (a,b))
                       and all(i in pages or (i not in checked and not leads[i][0].stopped
                               and leads[i][0].requests < PER_HOST) for i in (a,b))]
-            ordered = sorted(spread_events(usable, labels), key=priority)
+            ordered = prioritize_reads(spread_events(usable, labels), labels, pages, seeds)
             ordered = follow_up_matches(ordered, labels, pages)
             for a, b in reserve + balance_national(ordered, leads, national, reads):
                 if leads[a][0] is leads[b][0]:
@@ -547,7 +622,16 @@ def discover(request):
 
 if __name__ == "__main__":
     try:
-        data = json.loads(sys.stdin.buffer.read(512_000).decode("utf-8"))
-        sys.stdout.write(json.dumps(discover(data), ensure_ascii=True))
+        if sys.argv[1:] == ["--match-only"]:
+            # Only previously validated text. No network activity or disk cache.
+            data = json.loads(sys.stdin.buffer.read(4_000_000).decode("utf-8"))
+            split = data["fresh"]
+            if not (1 <= split <= 64 and 1 <= len(data["rows"]) - split <= 64):
+                raise ValueError("Invalid matching batch")
+            result = [(a, b) for a, b in event_pairs(data["rows"]) if a < split <= b]
+        else:
+            data = json.loads(sys.stdin.buffer.read(512_000).decode("utf-8"))
+            result = discover(data)
+        sys.stdout.write(json.dumps(result, ensure_ascii=True))
     except Exception:
         sys.exit("Publisher discovery could not be completed.")

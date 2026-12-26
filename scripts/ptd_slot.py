@@ -126,11 +126,13 @@ def main():
             print("PTD_NEWS_PRIMARY=1" if mode == "primary" else "PTD_NEWS_BACKUP=1", file=f)
     note = ("News publishing attempt — " + mode + "." if mode else
             skipped_note(now, (x["published_at"] for x in feed["items"])))
-    if note.startswith("Skipped. No new article"):
-        print("::warning title=PTD Today did not publish in this window::" + note)
     print(note)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
         print(note, file=f)
+    # Never report a spent, empty recovery window as a successful edition.
+    if note.startswith("Skipped. No new article"):
+        print("::error title=PTD Today did not publish in this window::" + note)
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

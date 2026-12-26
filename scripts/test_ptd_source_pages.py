@@ -243,6 +243,58 @@ def scenario(blocked=False):
     return report, calls
 
 
+class MatcherTests(unittest.TestCase):
+    def test_same_action_in_different_verb_forms_needs_a_shared_subject(self):
+        a = {"section":"one", "heading":"Lisbon suspends ferry crossings",
+             "lines":["Lisbon suspended ferry traffic when fog covered the harbour."]}
+        b = {"section":"two", "heading":"Ferries suspended in Lisbon",
+             "lines":["Ferries in Lisbon are suspending operations until visibility improves."]}
+        self.assertEqual(d.event_pairs([a,b]), [(0,1)])
+        unrelated = {"section":"three", "heading":"Lisbon suspends bus operations",
+                     "lines":["Lisbon suspended bus operations this morning after a strike."]}
+        self.assertFalse(d.event_pairs([a,unrelated]))
+        self.assertFalse(d.event_pairs([a,{**b,"section":"one"}]))
+
+    def test_lead_update_can_find_a_distinct_detail_in_the_third_paragraph(self):
+        labels = ["Residents seek better transport links", "Ferry suspended in Lisbon"]
+        page = {"heading":labels[0], "lines":["Commuters waited on the pier.",
+            "Replacement travel is being arranged.", "Lisbon suspended ferry crossings due to fog."]}
+        self.assertFalse(d.overlaps(labels))
+        self.assertEqual(d.overlaps(labels,{0:page}), [(0,1)])
+
+    def test_scattered_background_mentions_do_not_combine_into_one_event(self):
+        left = {"section":"one", "heading":"Glasgow terminal opens",
+                "lines":["Glasgow opened the terminal.", "Ferries have more docking space.",
+                         "The local council will review the budget.", "A downtown library will get funding."]}
+        right = {"section":"two", "heading":"Glasgow terminal expansion proposed",
+                 "lines":["Glasgow presented terminal designs.", "Airlines welcomed a longer runway.",
+                          "The council will review the budget.", "A library downtown won funding."]}
+        self.assertFalse(d.event_pairs([left,right]))
+
+    def test_shared_people_and_announcement_verb_do_not_establish_same_event(self):
+        left = {"section":"one", "heading":"Milan and Venice approve rail link",
+                "lines":["Milan and Venice approved a railway extension in the morning."]}
+        right = {"section":"two", "heading":"Milan and Venice approve parks bill",
+                 "lines":["Milan and Venice approved new parks this morning."]}
+        self.assertFalse(d.event_pairs([left,right]))
+
+    def test_confirm_readable_report_ahead_of_unrelated_teasers_under_same_budget(self):
+        labels = ["Lima hospital opens surgery unit", "Lima opens new tramway",
+                  "Lima opened tramway extension downtown", "Lima welcomes tramway extension",
+                  "Portland bus routes change", "Portland reroutes bus lines",
+                  "Lima opens new tramway"]
+        page = {"section":"one", "heading":labels[1],
+                "lines":["Lima opened a new tramway extension near the river."]}
+        pairs = [(4,5),(0,1),(6,1),(2,1),(1,3)]
+        order = d.prioritize_reads(pairs,labels,{1:page},[])
+        self.assertEqual(order[:2], [(2,1),(4,5)])
+        self.assertCountEqual(order,pairs)
+        self.assertEqual(d.prioritize_reads(pairs,labels,{},[]),pairs)
+        partner = {"section":"two","heading":labels[2],
+                   "lines":["The tramway extension opened to passengers in Lima."]}
+        self.assertEqual(d.prioritize_reads(pairs,labels,{1:page,7:partner},[])[0],(4,5))
+
+
 class DiscoveryTests(unittest.TestCase):
     def test_dated_issuer_page_finds_reporting_with_an_unrelated_title(self):
         feed = "https://www.federalreserve.gov/feeds/press_all.xml"
