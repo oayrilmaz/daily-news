@@ -196,6 +196,10 @@ AGENCIES = {
     "AFP": re.compile(r"\bAFP\b|\bagence france[ –-]presse\b", re.I),
     "Xinhua": re.compile(r"\bxinhua\b", re.I),
     "Anadolu": re.compile(r"\banadolu\b", re.I),
+    "PTI": re.compile(r"\bPTI\b|(?i:\bpress trust of india\b)"),
+    "Jiji": re.compile(r"\bjiji press\b", re.I),
+    "EFE": re.compile(r"\bEFE\b|(?i:\bagencia efe\b)"),
+    "PA Media": re.compile(r"\bPA Media\b|\bPress Association\b", re.I),
 }
 BYLINE = re.compile(r"(?:^|[ _-])(?:by-?line|author|authors|agency|credit|credits|article-source|story-source)(?:$|[ _-])", re.I)
 ATTRIBUTION = re.compile(r"\b(?:reporting by|additional reporting|with (?:files|input|reporting|material) from|"

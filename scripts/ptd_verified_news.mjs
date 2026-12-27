@@ -11,7 +11,7 @@ import {fileURLToPath} from 'node:url';
 import '../assets/ptd-catalog.js';
 import {readBriefing,reviewedBrief} from './ptd_briefing.mjs';
 import {edition, publicProblem, publicItem, sourceKey, isOriginal, diversePairs} from './ptd_original.mjs';
-import {TARGET,progress as dailyProgress,specialists,deskInfo,deskHosts,prioritizeGaps} from './ptd_coverage.mjs';
+import {TARGET,progress as dailyProgress,specialists,deskInfo,deskHosts,prioritizeGaps,localPhase} from './ptd_coverage.mjs';
 const ROOT=dirname(dirname(fileURLToPath(import.meta.url))), ORIGIN='https://ptdtoday.com', IMAGE=ORIGIN+'/assets/ptd-share-v3.png';
 const {subjects,byCode}=globalThis.PTDCatalog;
 export const EVIDENCE='source_review_v2';
@@ -377,6 +377,13 @@ export function sectionPlan(now,backup=false){
   // lead. Neither feed text nor a feed timestamp can support a draft.
   const cycle=Math.floor(now/(DAY/3))+Number(backup);
   const subject=[25,12,14,18][cycle%4];
+  // Align local sections with a second newsroom. Existing national slots
+  // keep priority. The other scan retains the global section on these hosts.
+  const phase=localPhase(now,backup);
+  if(phase===1)rotation.push('https://globalnews.ca/halifax/','https://en.yna.co.kr/national/index',
+    'https://www.koreaherald.com/National','https://indianexpress.com/section/india/');
+  if(phase===2)rotation.push('https://www.theguardian.com/uk/business','https://www.channelnewsasia.com/east-asia');
+  if(phase===3)rotation.push('https://www.abc.net.au/news/wa','https://www.aljazeera.com/news/');
   rotation.push('https://www150.statcan.gc.ca/n1/rss/dai-quo/'+subject+'-eng.atom');
   if(backup)rotation.push('https://www.ecb.europa.eu/rss/statpress.html');
   for(const url of rotation)sections.set(host(url),url);
@@ -959,7 +966,9 @@ Return exactly one record per draft id. Include in checked_source_ids every sour
 // explicitly reports a temporary failure. Never repeat a completed review.
 class TemporaryFailure extends NewsStop {}
 function httpFailure(stage,response,code){
-  const message=stage+' HTTP '+response.status+'. '+apiReason(code)+'.';
+  const reason=response.status===429&&!apiErrors.has(code)?
+    'Service did not distinguish a rate limit from a quota or other restriction. No immediate retry':apiReason(code);
+  const message=stage+' HTTP '+response.status+'. '+reason+'.';
   const temporary=(response.status===429&&code==='rate_limit_exceeded')||
     ([500,502,503,504].includes(response.status)&&(!code||code==='server_error'));
   if(!temporary)stop(message);
@@ -1419,6 +1428,10 @@ async function publishEdition(root,now,provider,stats={},history=null){
     const r=rr.find(x=>x.id===i+1);
     const problem=reviewDecision(drafts[i],r,review.seen)||publicProblem(v);
     if(pipeline.pairLabel)console.log('Reviewer '+pipeline.pairLabel(v)+'. '+(problem||'verified')+'.');
+    if(pipeline.pairLabel&&problem===verdicts.get('not_independent')){
+      const [a,b]=v.sources.map(s=>pages.get(s.url));
+      console.log('PTD held pairs v1 '+pairFingerprint(a,b));
+    }
     if(problem){
       withheld.add(problem);
       if(problem===verdicts.get('not_independent'))stats.dependent++;
