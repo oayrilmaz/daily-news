@@ -77,12 +77,44 @@ const pairedBeats=[
   ['Society & law','india-news','india']
 ];
 const pairedURLs=([,ht,it])=>['https://www.hindustantimes.com/'+ht,'https://www.indiatoday.in/'+it];
+// Each four-hour opportunity has two scans. Use different local sections
+// when the second opportunity reverses the scan order. Keep broad coverage
+// in the other scan. No article addresses, titles or facts are supplied.
+export const localPhase=(now,backup)=>2*(Math.floor(now/14400000)%2)+Number(backup);
+const regional=[
+  [
+    ['Society & law','Africa','punchng.com/topics/news/','guardian.ng/category/news/'],
+    ['Arts & entertainment','Europe','www.nme.com/news/music','www.itv.com/news/entertainment'],
+    ['Society & law','South America','www.infobae.com/sociedad/','www.eldiario.com.ar/category/actualidad/','www.clarin.com/sociedad'],
+    ['World affairs','Middle East','www.jpost.com/israel-news','www.timesofisrael.com/israel-inside/']
+  ],[
+    ['Society & law','North America','yourhalifaxnow.ca/news/'],
+    ['Society & law','Asia','www.thehansindia.com/news/national'],
+    ['Business & economy','Asia','www.business-standard.com/finance/news'],
+    ['World affairs','Asia','www.nippon.com/en/news/'],
+    ['Society & law','Africa','www.citizen.co.za/news/','www.enca.com/news']
+  ],[
+    ['Business & economy','Europe','www.standard.co.uk/business/business-news','www.rte.ie/news/business/'],
+    ['Politics','Asia','www.thehansindia.com/news/national','www.nippon.com/en/news/'],
+    ['World affairs','South America','www.infobae.com/america/agencias/','www.eldiario.com.ar/category/actualidad/'],
+    ['Society & law','Africa','www.citizen.co.za/news/','www.enca.com/news']
+  ],[
+    ['Climate & environment','Oceania','www.perthnow.com.au/wa/bushfires'],
+    ['Society & law','Africa','punchng.com/topics/news/','guardian.ng/category/news/'],
+    ['Politics','Europe','www.standard.co.uk/news/uk','www.itv.com/news'],
+    ['World affairs','Middle East','www.jpost.com/israel-news','www.timesofisrael.com/israel-inside/']
+  ]
+];
 // Successful public reads from independent coverage checks get first look.
 // Robots, paywall, canonical, date and independence checks still apply each time.
 const recentReaders=new Set(['www.rte.ie','www.indiatoday.in','www.hindustantimes.com','www.jpost.com','www.middleeasteye.net',
   'punchng.com','www.jamaicaobserver.com','www.cricket.com.au','www.icc-cricket.com','www.goal.com','phys.org',
   'www.power-technology.com','www.renewableenergyworld.com','www.nme.com','simpleflying.com']);
 export const deskInfo=new Map(desks.flatMap(([topic,region,...urls])=>urls.map(path=>['https://'+path,{topic,region}])));
+for(const [topic,region,...urls] of regional.flat())for(const path of urls){
+  const url='https://'+path;
+  if(!deskInfo.has(url))deskInfo.set(url,{topic,region});
+}
 for(const beat of [world,...pairedBeats])for(const url of pairedURLs(beat))
   deskInfo.set(url,{topic:beat[0],region:'Asia'});
 export const deskHosts=[...new Set([...deskInfo.keys()].map(u=>new URL(u).hostname.replace(/^www\./,'')))];
@@ -101,6 +133,10 @@ export function specialists(now,backup,gaps,sections,available){
   const beat=rotation%3===0||!missing.length?world:missing[turn%missing.length];
   const list=pairedURLs(beat).filter(url=>!taken.has(new URL(url).hostname)&&available(url));
   for(const url of list)taken.add(new URL(url).hostname);
+  for(const [,,...paths] of regional[localPhase(now,backup)])for(const path of paths){
+    const url='https://'+path,host=new URL(url).hostname;
+    if(!taken.has(host)&&available(url)){list.push(url);taken.add(host);}
+  }
   // Two peers per subject before a third. Previously covered desks rotate
   // behind gaps, but are still eligible to report important new developments.
   for(let round=0;round<8;round++)for(const group of groups){

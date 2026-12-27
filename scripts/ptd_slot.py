@@ -93,6 +93,7 @@ def scheduled_history(api, run_id):
 
 
 _receipt = re.compile(rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z) PTD held pairs v1 ([a-f0-9]{64}(?:,[a-f0-9]{64}){0,47})")
+_production = re.compile(rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z) ##\[group\]Run node scripts/ptd_verified_news\.mjs")
 
 
 def held_pairs(api, rows, run_id, now, *, request=None):
@@ -122,7 +123,16 @@ def held_pairs(api, rows, run_id, now, *, request=None):
             if step["conclusion"] not in ("success", "failure"):
                 continue
             start, end = instant(step["started_at"]), instant(step["completed_at"]) + dt.timedelta(seconds=1)
+            live = False
             for line in get(f'/jobs/{int(job["id"])}/logs').splitlines():
+                # Step timestamps have one-second precision. Unit test output
+                # can share the research start second on the hosted runner.
+                launch = _production.fullmatch(line)
+                if launch and start <= instant(launch[1].decode()) < end:
+                    live = True
+                    continue
+                if not live:
+                    continue
                 match = _receipt.fullmatch(line)
                 if match and start <= instant(match[1].decode()) < end:
                     found.update(match[2].decode().split(","))

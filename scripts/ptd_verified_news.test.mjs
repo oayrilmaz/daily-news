@@ -670,6 +670,8 @@ test('two valid drafts and four read pages can still be withheld with separate p
   assert.deepEqual(calls,['ptd_write_from_sources','ptd_review_from_sources']);
   assert(logs.includes('Reviewer P1_P2. sources not independent.'));
   assert(logs.includes('Reviewer P3_P4. source context insufficient.'));
+  assert(logs.includes('PTD held pairs v1 '+pairFingerprint(report.pages[0],report.pages[1])));
+  assert(!logs.includes('PTD held pairs v1 '+pairFingerprint(report.pages[2],report.pages[3])));
   assert(!logs.join('').includes('PRIVATE_'));
   assert.equal(readFileSync(feed,'utf8'),prior);
   assert(!existsSync(join(dir,'ai-news'))&&!existsSync(join(dir,'sitemap-ptd-news.xml')));
@@ -951,6 +953,15 @@ test('one retry per run even if drafting and review both encounter a temporary e
   assert.deepEqual(waits,[15000]);
   assert.equal(calls,3);
   assert(!existsSync(join(dir,'data/ptd-ai-news.json')));
+});
+
+test('an unspecified 429 logs only known categories, without an immediate retry',async t=>{
+  let calls=0;
+  mockApi(t,()=>Response.json({error:{code:null,type:++calls===1?'insufficient_quota':'PRIVATE_MARKER'}},{status:429}));
+  const ask=productionRequests(()=>assert.fail('no retry without an explicit temporary code'));
+  await assert.rejects(publish(root(t),now,ask,currentReport),/HTTP 429.*quota unavailable/);
+  await assert.rejects(publish(root(t),now,ask,currentReport),e=>/HTTP 429.*No immediate retry/.test(e.message)&&!e.message.includes('PRIVATE_MARKER'));
+  assert.equal(calls,2);
 });
 
 test('quota, authentication and long rate limits receive no immediate retry',async t=>{

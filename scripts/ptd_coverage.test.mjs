@@ -48,3 +48,17 @@ test('uncovered subjects retain a disjoint candidate before article and evidence
   const weak={...first,words:new Set(['place'])};
   assert.equal(prioritizeGaps([weak],{missing_topics:['Health']})[0],weak);
 });
+
+test('a second chance in the same eight hours uses different regional sections',()=>{
+  const start=Date.parse('2026-12-26T00:00:00Z'),gaps=progress([],start);
+  const at=(hours,backup=false)=>specialists(start+hours*3600000,backup,gaps,[],()=>true);
+  const first=at(0),later=at(4),second=at(0,true),last=at(4,true);
+  for(const url of ['https://www.infobae.com/sociedad/','https://www.eldiario.com.ar/category/actualidad/',
+    'https://punchng.com/topics/news/','https://guardian.ng/category/news/'])assert(first.includes(url));
+  assert(second.includes('https://yourhalifaxnow.ca/news/'));
+  assert(later.includes('https://www.standard.co.uk/business/business-news'));
+  assert(last.includes('https://www.perthnow.com.au/wa/bushfires'));
+  assert(!later.includes('https://www.infobae.com/sociedad/'));
+  const denied=specialists(start,false,gaps,[],url=>new URL(url).hostname!=='guardian.ng');
+  assert(!denied.some(url=>new URL(url).hostname==='guardian.ng'));
+});
