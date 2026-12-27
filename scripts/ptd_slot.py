@@ -96,7 +96,7 @@ _receipt = re.compile(rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z) PTD held pairs v
 _production = re.compile(rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z) ##\[group\]Run node scripts/ptd_verified_news\.mjs")
 
 
-_service = re.compile(rb"(\S+) (?:##\[error\])?(Drafting|Source review) (HTTP (?:429|413)\.|completed using direct evidence\.)")
+_service = re.compile(rb"(\S+) (?:##\[error\])?(Drafting|Source review) (HTTP [45][0-9]{2}\.|completed using direct evidence\.)")
 
 
 def held_pairs(api, rows, run_id, now, *, request=None, service=None):
@@ -139,7 +139,12 @@ def held_pairs(api, rows, run_id, now, *, request=None, service=None):
                     continue
                 status = _service.match(line)
                 if status and start <= instant(status[1].decode()) < end:
-                    last = "small" if status[3].startswith(b"HTTP") else "normal"
+                    if status[3].startswith((b"HTTP 429.", b"HTTP 413.")):
+                        last = "small"
+                    elif status[3].startswith(b"HTTP"):
+                        last = "held"
+                    else:
+                        last = "normal"
                 match = _receipt.fullmatch(line)
                 if match and start <= instant(match[1].decode()) < end:
                     found.update(match[2].decode().split(","))

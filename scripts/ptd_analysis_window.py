@@ -1,0 +1,49 @@
+"""Reserve the original once-daily analysis slot only when API access is healthy."""
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from ptd_slot import held_pairs, instant
+
+EASTERN = ZoneInfo("America/New_York")
+
+
+def available(api, rows, now, run_id, *, read=held_pairs):
+    # Only inspect the existing production evidence. Never probe the model
+    # as a health check. Empty but successful reviews count as working access.
+    recent = [r for r in rows if r["head_branch"] == "main" and
+              r["event"] in ("schedule","workflow_dispatch") and
+              now - dt.timedelta(hours=18) <= instant(r["created_at"]) <= now]
+    if not recent or any(r["status"] != "completed" for r in recent):
+        return False
+    latest = max(recent, key=lambda r:r["id"])
+    if latest.get("run_attempt") != 1:
+        return False
+    signals = []
+    read(api, [latest], run_id, now, service=signals)
+    return signals == ["normal"]
+
+
+def main():
+    api = "repos/" + os.environ["GITHUB_REPOSITORY"] + "/actions"
+    now = dt.datetime.now(dt.timezone.utc)
+    today = now.astimezone(EASTERN).date().isoformat()
+    if (Path("analysis/editions")/(today+".json")).exists():
+        print("This Eastern date already has an analysis edition.")
+        return
+    path = api + "/workflows/ptd-world-news.yml/runs?branch=main&per_page=20"
+    recent = json.loads(subprocess.check_output(["gh","api",path],timeout=20))["workflow_runs"]
+    if not available(api, recent, now, int(os.environ["GITHUB_RUN_ID"])):
+        print("::warning::Analysis held. No recent confirmation of healthy publisher access. No API call.")
+        return
+    with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as out:
+        print("ready=true",file=out)
+
+
+if __name__ == "__main__":
+    main()

@@ -29,6 +29,11 @@ jobs:
           python3 -I -B scripts/test_ptd_source_pages.py
           node --test scripts/ptd_youtube.test.mjs scripts/ptd_global_videos.test.mjs engagement/worker.test.mjs engagement/history.test.mjs
           python3 -I -B scripts/test_ptd_release.py
+      - name: Verify the separate energy and technology reader offline
+        run: |
+          node --test scripts/ptd_analysis.test.mjs
+          node scripts/ptd_analysis.mjs --verify
+          python3 -I -B scripts/test_ptd_analysis_window.py
       - name: Verify both feeds and all published pages
         env:
           BRANCH: ${{ github.head_ref }}
