@@ -203,7 +203,9 @@ def check_slots():
         if path=='/runs/100/attempts/1/jobs':
             return json.dumps({'jobs':[job]}).encode()
         assert path=='/jobs/111/logs'
-        return ('2026-12-21T08:17:00.000Z PTD held pairs v1 '+key+','+key+'\n'
+        return ('2026-12-21T08:16:00.001Z PTD held pairs v1 '+'f'*64+'\n'
+                '2026-12-21T08:16:00.9853206Z ##[group]Run node scripts/ptd_verified_news.mjs\n'
+                '2026-12-21T08:17:00.000Z PTD held pairs v1 '+key+','+key+'\n'
                 '2026-12-21T08:15:00.000Z PTD held pairs v1 '+'b'*64+'\n'
                 '2026-12-21T08:17:00.000Z # PTD held pairs v1 '+'c'*64+'\n'
                 '2026-12-21T08:17:00.000Z PTD held pairs v1 '+'a'*64+'\n'
