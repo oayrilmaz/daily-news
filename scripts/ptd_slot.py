@@ -96,8 +96,11 @@ _receipt = re.compile(rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z) PTD held pairs v
 _production = re.compile(rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z) ##\[group\]Run node scripts/ptd_verified_news\.mjs")
 
 
-def held_pairs(api, rows, run_id, now, *, request=None):
-    """Collect only opaque, recent pair IDs. This never grants a publishing slot."""
+_service = re.compile(rb"(\S+) (?:##\[error\])?(Drafting|Source review) (HTTP (?:429|413)\.|completed using direct evidence\.)")
+
+
+def held_pairs(api, rows, run_id, now, *, request=None, service=None):
+    """Collect opaque pair IDs and an optional packet size hint. This never grants a publishing slot."""
     def read(path):
         return subprocess.check_output(["gh", "api", "--allow-escape-sequences", api + path],
                                        stderr=subprocess.DEVNULL, timeout=6)
@@ -124,6 +127,7 @@ def held_pairs(api, rows, run_id, now, *, request=None):
                 continue
             start, end = instant(step["started_at"]), instant(step["completed_at"]) + dt.timedelta(seconds=1)
             live = False
+            last = None
             for line in get(f'/jobs/{int(job["id"])}/logs').splitlines():
                 # Step timestamps have one-second precision. Unit test output
                 # can share the research start second on the hosted runner.
@@ -133,9 +137,16 @@ def held_pairs(api, rows, run_id, now, *, request=None):
                     continue
                 if not live:
                     continue
+                status = _service.match(line)
+                if status and start <= instant(status[1].decode()) < end:
+                    last = "small" if status[3].startswith(b"HTTP") else "normal"
                 match = _receipt.fullmatch(line)
                 if match and start <= instant(match[1].decode()) < end:
                     found.update(match[2].decode().split(","))
+            # Last live API response only. This can reduce the payload
+            # of a future eligible run, never authorize another request.
+            if service is not None and last:
+                service.append(last)
         except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError, AttributeError):
             # An unavailable log can only affect discovery, never the review or request budget.
             continue
@@ -169,9 +180,13 @@ def main():
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
         print("publish=" + str(bool(mode)).lower(), file=f)
     if mode and rows is not None:
-        held = held_pairs(api, rows, run_id, now)
+        service = []
+        held = held_pairs(api, rows, run_id, now, service=service)
         print(f"Loaded {len(held)} recently held source pairs for this scan.")
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+            if service[:1] == ["small"]:
+                print("Using a smaller evidence packet after the last service restriction.")
+                print("PTD_NEWS_COMPACT=1", file=f)
             if held:
                 print("PTD_HELD_PAIRS=" + ",".join(held), file=f)
             if scheduled:

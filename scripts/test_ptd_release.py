@@ -212,6 +212,23 @@ def check_slots():
                 '2026-12-21T08:17:01.000Z PTD held pairs v1 unsafe\n').encode()
     assert held_pairs('example',[current,first],200,now,request=recorded)==['a'*64,key]
     assert held_pairs('example',[{**first,'event':'workflow_dispatch'}],200,now,request=recorded)==['a'*64,key]
+    # Do not treat a test error or model output as a production failure.
+    def service_hint(text):
+        service=[]
+        def fixture(path):
+            data=recorded(path)
+            if not path.endswith('/logs'):
+                return data
+            return (b'2026-12-21T08:16:00.121Z ##[error]Drafting HTTP 429. simulated\n'+data+
+                    b''.join(b'2026-12-21T08:17:06.325Z '+row+b'\n' for row in text))
+        held_pairs('example',[first],200,now,request=fixture,service=service)
+        return service
+    assert not service_hint([b'# ##[error]Drafting HTTP 429. simulated'])
+    assert service_hint([b'##[error]Drafting HTTP 429.'])==['small']
+    assert service_hint([b'Drafting completed using direct evidence. Total tokens 2045.',
+                         b'##[error]Source review HTTP 429.'])==['small']
+    assert service_hint([b'##[error]Drafting HTTP 429.',
+                         b'Drafting completed using direct evidence. Total tokens 2045.'])==['normal']
     optional={**first,'event':'workflow_dispatch'}
     del optional['run_attempt']
     assert not held_pairs('example',[optional,{**first,'created_at':'invalid'}],200,now,request=recorded)

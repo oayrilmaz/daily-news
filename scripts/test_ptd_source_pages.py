@@ -282,6 +282,49 @@ class MatcherTests(unittest.TestCase):
                  "lines":["Milan and Venice approved new parks this morning."]}
         self.assertFalse(d.event_pairs([left,right]))
 
+    def test_matching_person_verb_and_shared_setting_are_insufficient(self):
+        left = {"section":"one", "heading":"Mayor Adele Cooper approves tramline extension",
+                "lines":["Mayor Adele Cooper approved the tramline extension at a council session."]}
+        right = {"section":"two", "heading":"Mayor Adele Cooper approves museum funding",
+                 "lines":["Mayor Adele Cooper approved the museum funding at a council session."]}
+        self.assertFalse(d.event_pairs([left, right]))
+        right.update(heading="Mayor Adele Cooper approves transit expansion",
+                     lines=["Mayor Adele Cooper approved the tramline extension at a council session."])
+        self.assertEqual(d.event_pairs([left, right]), [(0, 1)])
+
+    def test_wire_copies_and_incompatible_dates_do_not_cancel_the_partner_search(self):
+        labels = ["Lima opens tramway", "Lima opened tramway extension downtown",
+                  "Tramway opened in Lima", "Lima health clinic opens", "Clinic opens in Lima"]
+        left = {"section":"one", "heading":labels[0], "wires":["AP"], "date":"2026-12-19",
+                "lines":["Lima opened a new tramway extension downtown beside the park."]}
+        right = {"section":"two", "heading":labels[2], "wires":["AFP"], "date":"2026-12-17",
+                 "lines":["Passengers boarded a tramway extension in Lima when tracks opened."]}
+        pairs = [(3,4), (0,1)]
+        for other in ({**right,"wires":["Reuters", "AP"]}, {**right,"date":"2026-12-16"},
+                      {**right,"heading":labels[0]}):
+            with self.subTest(other=other):
+                pages = {0:left, 2:other}
+                self.assertEqual(d.read_matches(pages), ([(0,2)], {}))
+                self.assertEqual(d.prioritize_reads(pairs, labels, pages, []), [(0,1), (3,4)])
+        self.assertEqual(d.prioritize_reads(pairs, labels, {0:left, 2:right}, []), pairs)
+
+    def test_strong_specialist_pairs_move_forward_once_without_adding_reads(self):
+        labels = ["Dakar library opens for students", "Library opens in Dakar",
+                  "Oslo hospital opens clinic", "Patients welcome clinic in Oslo hospital",
+                  "Shanghai power prices fall", "Shanghai electricity prices rise",
+                  "Delhi tram line launches", "Delhi launches new tram line",
+                  "Solar grid launched in Tunis", "Solar grid launched in Tunis",
+                  "Rotterdam damaged grid", "Rotterdam grid repairs",
+                  "Evora factory launches processor production", "Factory starts processor production in Evora",
+                  "Lima utility installs solar grid storage", "Lima installs solar storage near airport",
+                  "Athens launches solar battery programme", "Solar battery programme unveiled in Athens"]
+        pairs = [(i, i+1) for i in range(0, len(labels), 2)]
+        ordered = d.specialist_leads(pairs, labels)
+        self.assertEqual(ordered[:4], pairs[:4])
+        self.assertEqual(ordered[4:6], [pairs[6], pairs[7]])
+        self.assertCountEqual(ordered, pairs)
+        self.assertEqual(ordered[-1], pairs[-1])
+
     def test_confirm_readable_report_ahead_of_unrelated_teasers_under_same_budget(self):
         labels = ["Lima hospital opens surgery unit", "Lima opens new tramway",
                   "Lima opened tramway extension downtown", "Lima welcomes tramway extension",
@@ -578,6 +621,19 @@ class DiscoveryTests(unittest.TestCase):
         hosts[2].requests=0
         hosts[2].stopped=True
         self.assertFalse(choose())
+
+    def test_do_not_spend_the_reserved_read_twice_on_the_same_event(self):
+        labels = ["Lima opens tramway extension", "Tramway service opens in Lima",
+                  "Lima opens tramway for passengers", "Lima commuters welcome tramway extension"]
+        hosts = [d.Publisher(url, REQUEST["domains"], 0) for url in FIXED_SECTIONS]
+        leads = [(h, "", label) for h, label in zip(hosts, labels)]
+        pages = {i:{"section":h.section, "heading":labels[i],
+                    "lines":["Lima opened a tramway extension " + detail]}
+                 for i, (h, detail) in enumerate(zip(hosts, ["beside a park.", "downtown.", "by the river."]))}
+        pairs = [(0,3), (1,3), (2,3)]
+        self.assertEqual(d.third_accounts(leads, pages, set(pages), pairs), [])
+        del pages[2]
+        self.assertEqual(d.third_accounts(leads, pages, set(pages), pairs), [(0,3)])
 
     def test_distinct_world_topics_get_read_before_repeat_accounts(self):
         labels=['Brussels car industry talks stall','Brussels talks on car industry fail',
