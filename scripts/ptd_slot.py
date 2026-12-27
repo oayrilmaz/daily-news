@@ -1,137 +1,139 @@
-"""Allow a primary and at most one recovery attempt per eight-hour UTC window."""
+"""Budget one writer/reviewer pair per scheduled scan and recover partial days."""
 import datetime as dt
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
+from zoneinfo import ZoneInfo
 
 UTC = dt.timezone.utc
+EASTERN = ZoneInfo("America/New_York")
+TARGET = 12
 
 
 def instant(value):
-    return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    stamp = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("Missing publication timezone")
+    return stamp
 
 
-def recovery_available(run_id, get, log):
-    """Fail closed if we cannot establish that an automatic recovery remains."""
-    result = get(f"/runs/{run_id}/attempts/1/jobs")
-    if result["total_count"] != 1 or len(result["jobs"]) != 1:
-        return False
-    job = result["jobs"][0]
-    if job["run_id"] != run_id or job["run_attempt"] != 1 or job["status"] != "completed":
-        return False
-    steps = [s for s in job["steps"] if
-             s["name"] == "Research real events and independently review source evidence"]
-    if len(steps) != 1:
-        return False
-    if steps[0]["conclusion"] == "skipped":
-        return True  # Setup failed before the publisher started.
-    if steps[0]["conclusion"] != "failure":
-        return False
-    # Only a standalone, timestamped marker is trusted. A missing log, a
-    # test's prefixed output or a job interrupted mid-request is insufficient.
-    marker = rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z PTD scheduled recovery unused v1"
-    try:
-        return any(re.fullmatch(marker, line) for line in log(job["id"]).splitlines())
-    except (subprocess.SubprocessError, OSError):
-        # A denied or unavailable log is not proof of an unused paid round.
-        print("Previous recovery receipt unavailable. No additional paid attempt.")
-        return False
+def daily_items(items, now):
+    day = now.astimezone(EASTERN).date()
+    return {row["id"]: row for row in items if
+                row.get("type") == "ai_news" and row.get("publisher") == "PTD Today" and
+                row.get("visibility") == "public" and row.get("edition") == "ptd_original_v1" and
+                row.get("evidence") == "source_review_v2" and
+                instant(row["published_at"]) <= now and
+                instant(row["published_at"]).astimezone(EASTERN).date() == day}
 
 
-def choose(rows, run_id, now, *, published=(), attempt=1, previous=None, available=None):
-    if not rows or len(rows) > 100:
-        raise ValueError("Missing run history")
+def daily_count(items, now):
+    return len(daily_items(items, now))
+
+
+def previous_edition(rows, run_id, now, items):
+    """Audit yesterday once, independently of today's publishing allowance."""
+    midnight = now.astimezone(EASTERN).replace(hour=0, minute=0, second=0, microsecond=0)
+    first = min((row for row in rows if row["event"] == "schedule" and
+                 row["head_branch"] == "main" and midnight <= instant(row["created_at"]) <= now),
+                key=lambda row: row["id"], default=None)
+    if not first or first["id"] != run_id or first["run_attempt"] != 1:
+        return None
+    # An Eastern day can be 23 or 25 hours. Use the actual local boundary.
+    end = midnight.astimezone(UTC) - dt.timedelta(microseconds=1)
+    count = daily_count(items, end)
+    return end.astimezone(EASTERN).date(), count
+
+
+def choose(rows, run_id, now, *, count, attempt=1, missing_topics=False):
+    """Six cron opportunities. Each consumes at most two requests, even on error.
+
+    GitHub may deliver two triggers together, several hours late, or out of
+    order. Count earlier triggers, including interrupted ones, without relying
+    on a previous log being downloadable or on the job's final conclusion.
+    The workflow serializes runs and checks out main before calling this.
+    """
+    if not rows or len(rows) > 100 or len({r["id"] for r in rows}) != len(rows):
+        raise ValueError("Missing or ambiguous run history")
     utc = now.astimezone(UTC)
     start = utc.replace(hour=utc.hour // 8 * 8, minute=0, second=0, microsecond=0)
     current = next((r for r in rows if r["id"] == run_id), None)
     if current is None or current.get("run_attempt") != attempt:
         raise ValueError("Scheduled attempt is not yet listed")
-    if current["event"] != "schedule" or current["head_branch"] != "main":
+    if attempt != 1 or current["event"] != "schedule" or current["head_branch"] != "main":
         return None
-    # Publication can succeed even when the subsequent Pages build fails.
-    # Manual editions also count here, including those preceding a delayed cron.
-    if instant(current["created_at"]) < start or any(instant(t) >= start for t in published):
+    if not start <= instant(current["created_at"]) <= utc or count >= 24:
         return None
-
-    others = [r for r in rows if r["id"] != run_id and r["event"] == "schedule"
-              and r["head_branch"] == "main" and instant(r["created_at"]) >= start]
-    # Only the oldest pending trigger runs. A later completed or active
-    # trigger is never evidence that an earlier one should run again.
-    if any(r["id"] > run_id and r["status"] not in ("queued", "pending", "waiting", "requested")
-           for r in others):
-        return None
-    earlier = [r for r in others if r["id"] < run_id]
-    if attempt == 1 and not earlier:
+    earlier = [r for r in rows if r["id"] < run_id and r["event"] == "schedule"
+               and r["head_branch"] == "main" and instant(r["created_at"]) >= start]
+    if not earlier:
         return "primary"
-    # An explicit GitHub rerun of the failed primary consumes the same
-    # single recovery slot as the automatic backup. Verify attempt 1.
-    if attempt == 2 and not earlier and previous and previous["id"] == run_id:
-        earlier = [previous]
-    elif attempt != 1:
-        return None
-    if len(earlier) != 1:
-        return None
-    first = earlier[0]
-    if (first.get("run_attempt") == 1 and first["status"] == "completed"
-            and first.get("conclusion") in ("failure", "timed_out")):
-        if available is None or available(first["id"]):
-            return "retry"
+    if len(earlier) == 1 and (count < TARGET or missing_topics):
+        return "retry"
     return None
 
 
-def job_log(api, job_id):
-    # GitHub Actions logs include ANSI escape sequences. Capture them as bytes,
-    # never print them; only the exact timestamped marker is interpreted.
-    return subprocess.check_output(
-        ["gh", "api", "--allow-escape-sequences", f"{api}/jobs/{int(job_id)}/logs"],
-        timeout=30)
-
-
-def skipped_note(now, published):
-    utc = now.astimezone(UTC)
-    start = utc.replace(hour=utc.hour // 8 * 8, minute=0, second=0, microsecond=0)
-    count = sum(start <= instant(t) <= utc for t in published)
-    if count:
-        return f"Skipped. {count} reviewed article(s) already recorded in this window. No AI call."
-    return "Skipped. No new article recorded in this window. The attempt was exhausted, superseded or expired. No AI call."
+def scheduled_history(api, run_id):
+    # A newly queued run can take a moment to appear in the list.
+    import time
+    for delay in (0, 3, 8):
+        if delay:
+            time.sleep(delay)
+        try:
+            rows = json.loads(subprocess.check_output(
+                ["gh", "api", api + "/workflows/ptd-world-news.yml/runs?branch=main&event=schedule&per_page=100"],
+                timeout=30))["workflow_runs"]
+            if any(r["id"] == run_id for r in rows):
+                return rows
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError):
+            continue
+    raise RuntimeError("Cannot confirm the scheduled run budget")
 
 
 def main():
     mode = "manual"
+    now = dt.datetime.now(UTC)
+    rows = None
     if os.environ["GITHUB_EVENT_NAME"] == "schedule":
         api = f'repos/{os.environ["GITHUB_REPOSITORY"]}/actions'
         run_id = int(os.environ["GITHUB_RUN_ID"])
-        attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
-
-        def get(path):
-            return json.loads(subprocess.check_output(["gh", "api", api + path], timeout=30))
-
-        def log(job_id):
-            return job_log(api, job_id)
-
-        history = get("/workflows/ptd-world-news.yml/runs?branch=main&event=schedule&per_page=100")
-        previous = get(f"/runs/{run_id}/attempts/1") if attempt == 2 else None
-        feed = json.loads(Path("data/ptd-ai-news.json").read_text(encoding="utf-8"))
+        rows = scheduled_history(api, run_id)
         now = dt.datetime.now(UTC)
-        mode = choose(history["workflow_runs"], run_id, now,
-                      published=(x["published_at"] for x in feed["items"]),
-                      attempt=attempt, previous=previous,
-                      available=lambda first: recovery_available(first, get, log))
+    feed = json.loads(Path("data/ptd-ai-news.json").read_text(encoding="utf-8"))
+    today = daily_items(feed["items"], now)
+    count = len(today)
+    # Fourteen named beats in the current catalogue, plus Other news.
+    # An unclassified item should never fill a missing beat.
+    topics = {row["category"] for row in today.values()} - {"Other news"}
+    if rows is not None:
+        mode = choose(rows, run_id, now, count=count, attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                      missing_topics=len(topics) < 14)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
         print("publish=" + str(bool(mode)).lower(), file=f)
     if mode in ("primary", "retry"):
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
             print("PTD_NEWS_PRIMARY=1" if mode == "primary" else "PTD_NEWS_BACKUP=1", file=f)
-    note = ("News publishing attempt — " + mode + "." if mode else
-            skipped_note(now, (x["published_at"] for x in feed["items"])))
+            print("PTD_NEWS_SLOT=" + str(int(now.timestamp()) // 28800), file=f)
+    day = now.astimezone(EASTERN).date()
+    note = (f"{day} Eastern. {count}/{TARGET} reviewed original articles in main. "
+            f"{max(0,TARGET-count)} still needed. {len(topics)} named topics covered. ")
+    note += (f"Running {mode}." if mode else "Skipping a completed, duplicate or expired slot. No AI call.")
     print(note)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+        closed = previous_edition(rows, run_id, now, feed["items"]) if rows is not None else None
+        if closed:
+            date, total = closed
+            message = f"{date} Eastern closed with {total}/{TARGET} reviewed original articles in main."
+            if total < TARGET:
+                message += f" Shortfall of {TARGET-total}."
+                print("::warning title=PTD Today missed daily goal::" + message)
+            else:
+                print(message)
+            print(message + "\n", file=f)
         print(note, file=f)
-    # Never report a spent, empty recovery window as a successful edition.
-    if note.startswith("Skipped. No new article"):
-        print("::error title=PTD Today did not publish in this window::" + note)
+    if not mode and count < TARGET:
+        print("::error title=PTD Today below daily goal::" + note)
         raise SystemExit(1)
 
 

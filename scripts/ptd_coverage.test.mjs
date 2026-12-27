@@ -1,0 +1,50 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {deskInfo,prioritizeGaps,progress,specialists} from './ptd_coverage.mjs';
+
+test('paired general newsrooms rotate together, favor gaps and respect host refusals',()=>{
+  const start=Date.parse('2026-12-26T00:00:00Z'),gaps=progress([],start);
+  const day=[];
+  for(let turn=0;turn<12;turn++){
+    const indexes=specialists(start+turn*14400000,!!(turn%2),gaps,[],()=>true);
+    const pair=indexes.filter(url=>/^https:\/\/www\.(hindustantimes\.com|indiatoday\.in)\//.test(url));
+    assert.equal(pair.length,2);
+    const [a,b]=pair.map(url=>deskInfo.get(url).topic);
+    assert.equal(a,b);
+    day.push(a);
+    assert.equal(indexes.length,64);
+    assert.equal(new Set(indexes.map(u=>new URL(u).hostname)).size,64);
+  }
+  assert.deepEqual(new Set(day),new Set(['World affairs','Business & economy','Technology','Education',
+    'Arts & entertainment','Society & law']));
+  for(const calls of [day.slice(0,6),day.slice(6)])assert.equal(calls.filter(x=>x==='World affairs').length,2);
+  const education={...gaps,missing_topics:['Education']};
+  const indexes=specialists(start,true,education,[],u=>!u.includes('hindustantimes.com'));
+  assert(!indexes.some(u=>u.includes('hindustantimes.com')));
+  assert(indexes.includes('https://www.indiatoday.in/education-today'));
+  const fixed='https://www.indiatoday.in/world';
+  const covered=specialists(start,true,education,[fixed],()=>true);
+  assert(!covered.some(u=>u.includes('indiatoday.in')));
+});
+
+test('uncovered subjects retain a disjoint candidate before article and evidence cutoffs',()=>{
+  const page=(section,id)=>({section,url:new URL('/news/'+id,section).href});
+  const pair=(a,b,quality=20)=>({pages:[a,b],quality,words:new Set(['event','result','place'])});
+  const health='https://www.healthline.com/health-news',medicine='https://medicalxpress.com/health-news/';
+  const education='https://www.chalkbeat.org/news/',general='https://www.rte.ie/news/world/';
+  const others=Array.from({length:130},(_,i)=>pair(page(general,i),page('https://www.dw.com/en/',i),40));
+  const shared=page('https://www.dw.com/en/','shared');
+  const first=pair(page(health,1),shared,26),repeat=pair(page(health,2),page(medicine,2),25);
+  const colliding=pair(page(education,3),shared,24),fresh=pair(page(education,4),page('https://www.dw.com/en/',4));
+  const all=[...others,first,repeat,colliding,fresh];
+  const ranked=prioritizeGaps(all,{missing_topics:['Health','Education']});
+  assert.deepEqual(ranked.filter(x=>x.reserved).map(x=>x.pages),[first.pages,fresh.pages]);
+  assert.equal(ranked[0].words,first.words);
+  assert.equal(ranked[1].pages,fresh.pages);
+  assert.equal(ranked.length,all.length);
+  assert.equal(ranked[2],others[0]);
+  assert(!all.some(o=>o.reserved));
+  assert.deepEqual(prioritizeGaps(all,{missing_topics:[]}),all);
+  const weak={...first,words:new Set(['place'])};
+  assert.equal(prioritizeGaps([weak],{missing_topics:['Health']})[0],weak);
+});
