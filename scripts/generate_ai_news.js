@@ -37,7 +37,7 @@
 
 import fs from "fs";
 import path from "path";
-import OpenAI from "openai";
+// Load the SDK only for the legacy CLI. The isolated reader uses fetch.
 
 /* -------------------------------------------------------------------------- */
 /* Environment and filesystem helpers                                         */
@@ -2084,8 +2084,8 @@ export function renderArticleHtml({ siteOrigin, item, payload, causalNarrative =
 /* OpenAI generation                                                          */
 /* -------------------------------------------------------------------------- */
 
-function buildSystemPrompt() {
-  return `
+export function buildSystemPrompt({reader = false} = {}) {
+  const editorial = `
 You are PTD Today’s Daily AI Intelligence Brief generator.
 
 CRITICAL STATUS:
@@ -2106,7 +2106,12 @@ SUBJECT AREA:
 - Renewables
 - Critical minerals
 - Markets and policy
-- AI in energy
+- AI in energy`;
+  // The public analysis reader uses the same editorial brief without
+  // generating the retired graph, map, or legacy article routes.
+  if (reader) return editorial.trim();
+
+  return `${editorial}
 
 DAILY SUMMARY REASONING:
 - The daily summary must synthesize across the 10 generated intelligence items.
@@ -2277,9 +2282,13 @@ REQUIREMENTS:
 `.trim();
 }
 
+export function analysisModel() {
+  return optEnv("OPENAI_MODEL", "gpt-6.1-terra");
+}
+
 async function generateBrief(client, dateOnly, now) {
   const response = await client.responses.create({
-    model: optEnv("OPENAI_MODEL", "gpt-6.1-terra"),
+    model: analysisModel(),
     input: [
       { role: "system", content: buildSystemPrompt() },
       { role: "user", content: buildUserPrompt(dateOnly, now) }
@@ -2326,6 +2335,7 @@ async function main() {
 
   const now = isoNow();
   const today = utcDateOnly();
+  const {default: OpenAI} = await import("openai");
   const client = new OpenAI({ apiKey });
 
   console.log(`Generating PTD Today intelligence for ${today}...`);

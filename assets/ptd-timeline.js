@@ -605,6 +605,8 @@ function render(keep=false){
     lane==='news'?'Global news timeline':lane==='videos'?'Videos':'My timeline');
   const isFiltered=Object.values(filters).some(Boolean);
   const front=lane==='news'&&!isFiltered;
+  const analysisLink=$('analysisLink');
+  if(analysisLink)analysisLink.hidden=!front;
   const current=front?active.filter(x=>x.day===today&&!x.item.archived):[];
   navDays=lane==='news'?[...new Set([today,...all.filter(x=>match(x,'day')).map(x=>x.day)])].sort().reverse():[];
   if(current.length>1){
@@ -632,8 +634,13 @@ function render(keep=false){
     if(active.length)box.append(button('Latest coverage · '+nice(active[0].day),()=>chooseEdition(active[0].day),'ptd-plain'));
     else box.append(button('All news',reset,'ptd-plain'));
     section(today).append(box);
-  }else if(showToday)section(today).append(el('p','ptd-empty ptd-empty-today',
-    lane==='mine'?emptyMine():(lane==='videos'?videoFailed&&!active.length?'Video verification unavailable.':active.length?'No new videos today. Earlier videos appear below.':'Eligible videos will appear after verification.':worldFailed&&!active.length?'Unable to load the news. Please try again shortly.':active.length?'No new briefs today. Earlier editions appear below.':'The next edition will appear here after review.')));
+  }else if(showToday){
+    const message=lane==='mine'?emptyMine():lane==='videos'?
+      (videoFailed&&!active.length?'Video verification unavailable.':active.length?'No new videos today. Earlier videos appear below.':'Eligible videos will appear after verification.'):
+      (worldFailed?'Unable to load today’s news. Please try again shortly.':
+      'No verified news yet today.'+(active.length?' Earlier editions appear below.':''));
+    section(today).append(el('p','ptd-empty ptd-empty-today',message));
+  }
   let position=0,lastKind='';
   for(const x of active.slice(0,limit)){
     if(!groups.has(x.day)){section(x.day);position=0;lastKind='';}
