@@ -560,6 +560,10 @@ test('untrusted, missing, extra and contradictory pair decisions fail closed wit
       /invalid per-pair|marked a pair drafted|unrecognized evidence pair/);
     assert.equal(calls,1);assert(!existsSync(join(dir,'ai-news')));
   }
+  const report=sampleReport(8);
+  const bad={P1_P2:'drafted',P3_P4:'different_event',P5_P6:'date_unclear',P7_P8:'stale'};
+  await assert.rejects(publish(root(t),now,()=>({value:{stories:[],decisions:bad}}),()=>report),/marked a pair drafted/);
+  assert(!logs.some(line=>line.startsWith('PTD held pairs v1 ')));
   assert(!logs.join('').includes('PRIVATE_MARKER'));
 });
 
@@ -1707,4 +1711,81 @@ test('identical prose from another pair with a changed title cannot fill another
   const previous={...draft,title:'A community project in Lyon enters its next phase',sources:[]};
   assert.equal(validate(draft,seen,[previous],now),null);
   assert(validate({...draft,paragraphs:fixtureBody('City completes public library')},seen,[previous],now));
+});
+
+import {pairFingerprint} from './ptd_verified_news.mjs';
+test('only an unchanged held pair is skipped, even if order flips, without closing either outlet',async t=>{
+  const dir=root(t),report=currentReport(),logs=[];
+  const [left,right]=report.pages;
+  const key=pairFingerprint(left,right);
+  assert.equal(key,pairFingerprint(right,left));
+  const save=process.env.PTD_HELD_PAIRS;
+  t.after(()=>{if(save===undefined)delete process.env.PTD_HELD_PAIRS;else process.env.PTD_HELD_PAIRS=save;});
+  delete process.env.PTD_HELD_PAIRS;
+  t.mock.method(console,'log',(...args)=>logs.push(args.join(' ')));
+  let calls=0;
+  const ask=()=>{calls++;return {value:{stories:[],decisions:{P1_P2:'different_event'}}};};
+  await assert.rejects(publish(dir,now,ask,()=>report),/different events/);
+  assert(logs.includes('PTD held pairs v1 '+key));
+  process.env.PTD_HELD_PAIRS=key;
+  report.pairs=[[1,0]];
+  await assert.rejects(publish(dir,now,ask,()=>report),/No usable pair/);
+  assert.equal(calls,1);
+  left.lines.push('New on-the-record details were added by the newsroom on Saturday afternoon.');
+  await assert.rejects(publish(dir,now,ask,()=>report),/different events/);
+  assert.equal(calls,2);
+  const replacement=currentReport();
+  replacement.pages[1].url+="-second-article";
+  await assert.rejects(publish(dir,now,ask,()=>replacement),/different events/);
+  assert.equal(calls,3);
+  assert(!existsSync(join(dir,'data/ptd-ai-news.json')));
+});
+
+test('a wording collision can use a second original version only before the independent check',async t=>{
+  const report=currentReport(),dir=root(t);
+  const alternative={title:directDraft.title,lead:directDraft.paragraphs[0].text,refs:[1,2]};
+  const proposed={...directDraft,paragraphs:[{text:report.pages[0].lines.join(' '),refs:[1,2]}],alternative};
+  let calls=0;
+  const ask=(_s,input,schema,name)=>{
+    calls++;
+    if(name==='ptd_write_from_sources'){
+      assert.deepEqual(schema.properties.stories.items.properties.alternative.required,['title','lead','refs']);
+      return {value:{decisions:{P1_P2:'drafted'},stories:[proposed]}};
+    }
+    assert.equal(input.drafts.length,1);
+    assert.deepEqual(input.drafts[0].paragraphs,[directDraft.paragraphs[0]]);
+    assert(!('alternative' in input.drafts[0]));
+    return {value:{reviews:[passageApproval]}};
+  };
+  const result=await publish(dir,now,ask,()=>report);
+  assert.equal(calls,2);
+  assert.equal(result.added.length,1);
+  assert.equal(result.added[0].summary,alternative.lead);
+  assert(!JSON.stringify(result.added).includes('"alternative"'));
+  proposed.alternative={...alternative,lead:proposed.paragraphs[0].text};
+  await assert.rejects(publish(root(t),now,ask,()=>report),/source wording/);
+  proposed.alternative={...alternative,refs:[1]};
+  await assert.rejects(publish(root(t),now,ask,()=>report),/paragraph citations/);
+  assert.equal(calls,4);
+  proposed.alternative=alternative;
+  const decline=(...args)=>args[3]==='ptd_review_from_sources'?
+    {value:{reviews:[{...passageApproval,approved:false,reason:'unsupported_claim'}]}}:ask(...args);
+  await assert.rejects(publish(root(t),now,decline,()=>report),/claim not supported/);
+});
+
+test('dated context and two full passages survive a crowded writer packet without exceeding 32000 characters',async()=>{
+  const report=sampleReport(36);
+  report.pairs=Array.from({length:18},(_,i)=>[2*i,2*i+1]);
+  for(const [i,p] of report.pages.entries()){
+    p.lines=i%2?['Classes began in a newly constructed building in the city.'.padEnd(370,'v'),
+      'Witnesses reported prices declined 12 percent in the market 10 miles away.'.padEnd(435,'w'),
+      'On Saturday, local children joined teachers at their new school.'.padEnd(460,'u')]:
+      ['Local students arrived to see a new school building.'.padEnd(370,'x'),
+      'An interview confirmed costs declined 12 percent in the market 10 miles away.'.padEnd(435,'y'),
+      'The school building opened on Saturday for the first time.'.padEnd(460,'z')];
+  }
+  const pack=await preflight({used_keys:[]},now,()=>report);
+  assert.equal(pack.cards.length,36);
+  assert(pack.cards.every(p=>p.passages.length>=2&&p.passages.some(x=>x.text.includes('Saturday'))));
+  assert(pack.cards.flatMap(p=>p.passages).map(x=>x.text).join('').length<=32000);
 });

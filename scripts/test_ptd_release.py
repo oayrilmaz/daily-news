@@ -192,7 +192,32 @@ def check_slots():
     import os
     import tempfile
     from unittest.mock import patch
-    from ptd_slot import main as schedule, scheduled_history, previous_edition
+    from ptd_slot import main as schedule, scheduled_history, previous_edition, held_pairs
+    # Only accept real receipts inside a completed research step, never
+    # prefixed test output, another run's jobs, expired history or raw text.
+    key='e'*64
+    step={'name':'Research real events and independently review source evidence','conclusion':'failure',
+          'started_at':'2026-12-21T08:16:00Z','completed_at':'2026-12-21T08:18:00Z'}
+    job={'id':111,'run_id':100,'run_attempt':1,'status':'completed','steps':[step]}
+    def recorded(path):
+        if path=='/runs/100/attempts/1/jobs':
+            return json.dumps({'jobs':[job]}).encode()
+        assert path=='/jobs/111/logs'
+        return ('2026-12-21T08:17:00.000Z PTD held pairs v1 '+key+','+key+'\n'
+                '2026-12-21T08:15:00.000Z PTD held pairs v1 '+'b'*64+'\n'
+                '2026-12-21T08:17:00.000Z # PTD held pairs v1 '+'c'*64+'\n'
+                '2026-12-21T08:17:00.000Z PTD held pairs v1 '+'a'*64+'\n'
+                '2026-12-21T08:17:01.000Z PTD held pairs v1 unsafe\n').encode()
+    assert held_pairs('example',[current,first],200,now,request=recorded)==['a'*64,key]
+    assert held_pairs('example',[{**first,'event':'workflow_dispatch'}],200,now,request=recorded)==['a'*64,key]
+    optional={**first,'event':'workflow_dispatch'}
+    del optional['run_attempt']
+    assert not held_pairs('example',[optional,{**first,'created_at':'invalid'}],200,now,request=recorded)
+    assert held_pairs('example',[{**first,'head_branch':'test'}],200,now,request=recorded)==[]
+    assert held_pairs('example',[first],200,now+dt.timedelta(days=1),request=recorded)==[]
+    assert held_pairs('example',[first],200,now,request=lambda _:b'bad job')==[]
+    job['run_id']=300
+    assert held_pairs('example',[first],200,now,request=recorded)==[]
     # The previous local date, even if an earlier UTC trigger belonged to it.
     late={**base,'id':'late','published_at':'2026-12-21T04:59:59.999Z'}
     closed=[late,late,{**late,'id':'brief','type':'world_brief'},base]
@@ -218,11 +243,13 @@ def check_slots():
              'GITHUB_RUN_ID':'200','GITHUB_RUN_ATTEMPT':'1','GITHUB_ENV':str(path/'env'),
              'GITHUB_OUTPUT':str(path/'output'),'GITHUB_STEP_SUMMARY':str(path/'summary')}
         with patch.dict(os.environ,env), patch('ptd_slot.scheduled_history',return_value=[first,current]), \
+             patch('ptd_slot.held_pairs',return_value=[key]), \
              patch('ptd_slot.choose',side_effect=['retry',None,None]), \
              patch('ptd_slot.daily_items',side_effect=[{i:{'category':'Sports'} for i in range(n)} for n in (1,11,12)]), \
              patch('ptd_slot.print',side_effect=lambda *a,**k: print(*a,**k) if 'file' in k else None) as logs:
             schedule()
             assert 'PTD_NEWS_BACKUP=1' in (path/'env').read_text()
+            assert 'PTD_HELD_PAIRS='+key in (path/'env').read_text()
             try:
                 schedule()
             except SystemExit as exc:
