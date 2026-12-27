@@ -560,6 +560,10 @@ test('untrusted, missing, extra and contradictory pair decisions fail closed wit
       /invalid per-pair|marked a pair drafted|unrecognized evidence pair/);
     assert.equal(calls,1);assert(!existsSync(join(dir,'ai-news')));
   }
+  const report=sampleReport(8);
+  const bad={P1_P2:'drafted',P3_P4:'different_event',P5_P6:'date_unclear',P7_P8:'stale'};
+  await assert.rejects(publish(root(t),now,()=>({value:{stories:[],decisions:bad}}),()=>report),/marked a pair drafted/);
+  assert(!logs.some(line=>line.startsWith('PTD held pairs v1 ')));
   assert(!logs.join('').includes('PRIVATE_MARKER'));
 });
 
@@ -1774,10 +1778,10 @@ test('dated context and two full passages survive a crowded writer packet withou
   report.pairs=Array.from({length:18},(_,i)=>[2*i,2*i+1]);
   for(const [i,p] of report.pages.entries()){
     p.lines=i%2?['Classes began in a newly constructed building in the city.'.padEnd(370,'v'),
-      'Witnesses gave a first account of the first classes at the site.'.padEnd(435,'w'),
+      'Witnesses reported prices declined 12 percent in the market 10 miles away.'.padEnd(435,'w'),
       'On Saturday, local children joined teachers at their new school.'.padEnd(460,'u')]:
       ['Local students arrived to see a new school building.'.padEnd(370,'x'),
-      'An interview included additional details about the new school.'.padEnd(435,'y'),
+      'An interview confirmed costs declined 12 percent in the market 10 miles away.'.padEnd(435,'y'),
       'The school building opened on Saturday for the first time.'.padEnd(460,'z')];
   }
   const pack=await preflight({used_keys:[]},now,()=>report);

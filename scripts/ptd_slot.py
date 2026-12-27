@@ -103,9 +103,15 @@ def held_pairs(api, rows, run_id, now, *, request=None):
     get = request or read
     found = set()
     recent = now - dt.timedelta(hours=18)
-    previous = [r for r in rows if r["id"] < run_id and r["status"] == "completed"
-                and r["head_branch"] == "main" and r["event"] in ("schedule", "workflow_dispatch")
-                and r["run_attempt"] == 1 and recent <= instant(r["created_at"]) <= now]
+    previous = []
+    for r in rows:
+        try:
+            if (r.get("id") < run_id and r.get("status") == "completed" and
+                    r.get("head_branch") == "main" and r.get("event") in ("schedule", "workflow_dispatch")
+                    and r.get("run_attempt") == 1 and recent <= instant(r.get("created_at")) <= now):
+                previous.append(r)
+        except (ValueError, TypeError, AttributeError):
+            continue
     for row in sorted(previous, key=lambda r: r["id"], reverse=True)[:4]:
         try:
             job, = json.loads(get(f'/runs/{int(row["id"])}/attempts/1/jobs'))["jobs"]

@@ -452,7 +452,7 @@ export function discoverPages(request){
 
 // Keep the lead and rank whole paragraphs by links to the other account
 // and explicit time context. Never infer the event date from these signals.
-const dateCue=/\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|yesterday|today|tonight|christmas (?:day|eve)|new year[’']s (?:day|eve)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|\d{4}-\d{2}-\d{2})\b/i;
+const dateCue=/\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|yesterday|today|tonight|christmas (?:day|eve)|new year[’']s (?:day|eve)|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}|\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)|\d{4}-\d{2}-\d{2})\b/i;
 const contentWords=s=>new Set(norm(s).filter(w=>w.length>=4&&!/^(?:from|their|there|this|that|with|they|have|more|into|will|about|were|would|been|which|what|after|when|than|said)$/.test(w)));
 function evidenceLines(page,others,limit){
   const head=contentWords(page.heading);
@@ -467,8 +467,14 @@ function evidenceLines(page,others,limit){
   });
   const chosen=[ranked[0]];
   let left=limit-ranked[0].line.length;
-  const dated=item=>Number(!dateCue.test(page.lines[0])&&dateCue.test(item.line));
-  for(const item of ranked.slice(1).sort((a,b)=>dated(b)-dated(a)||b.score-a.score||a.i-b.i)){
+  const ordered=ranked.slice(1).sort((a,b)=>b.score-a.score||a.i-b.i);
+  // Reserve just one explicit date clue. Attribution, common evidence
+  // and reporting context still determine the rest of the packet.
+  if(!dateCue.test(page.lines[0])){
+    const index=ordered.findIndex(item=>item.line.length<=left&&dateCue.test(item.line));
+    if(index>0)ordered.unshift(...ordered.splice(index,1));
+  }
+  for(const item of ordered){
     if(item.line.length>left)continue;
     chosen.push(item);
     left-=item.line.length;
@@ -849,15 +855,20 @@ function checkDecisions(pool,value,stats){
   }
   stats.dependent_at_writing=Object.values(votes).filter(x=>x==='dependent_reporting').length;
   stats.different_events=Object.values(votes).filter(x=>x==='different_event').length;
+  if(!value.stories.length){
+    if(keys.some(k=>votes[k]==='drafted'))stop('Writer marked a pair drafted but supplied no story. No review requested.');
+    if(keys.some(k=>['corroborates','limit'].includes(votes[k])))stop('Inconsistent decision without a draft.');
+  }
   // Retain only fixed-length hashes, never a draft, passage, URL or model
   // response. A transport error, missing review or full edition is not a veto.
   const held=pool.pairs.filter(pair=>['different_event','dependent_reporting','date_unclear',
     'stale','not_news','conflict','insufficient_detail'].includes(votes[pairKey(pair)]))
     .map(pair=>pairFingerprint(...pair.map(id=>pool.byID.get(id))));
-  if(held.length)console.log('PTD held pairs v1 '+held.join(','));
+  const submitted=value.stories.map(v=>Array.isArray(v?.sources)?pairKey(v.sources.map(s=>s?.page_id)):'');
+  if(held.length&&submitted.length===new Set(submitted).size&&
+     submitted.length===keys.filter(k=>votes[k]==='drafted').length&&submitted.every(k=>votes[k]==='drafted'))
+    console.log('PTD held pairs v1 '+held.join(','));
   if(!value.stories.length){
-    if(keys.some(k=>votes[k]==='drafted'))stop('Writer marked a pair drafted but supplied no story. No review requested.');
-    if(keys.some(k=>['corroborates','limit'].includes(votes[k])))stop('Inconsistent decision without a draft.');
     hold('No source-grounded drafts from '+keys.length+' pairs. '+tally.summary()+'. No review requested.');
   }
   return votes;

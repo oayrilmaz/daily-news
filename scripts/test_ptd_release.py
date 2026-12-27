@@ -210,6 +210,9 @@ def check_slots():
                 '2026-12-21T08:17:01.000Z PTD held pairs v1 unsafe\n').encode()
     assert held_pairs('example',[current,first],200,now,request=recorded)==['a'*64,key]
     assert held_pairs('example',[{**first,'event':'workflow_dispatch'}],200,now,request=recorded)==['a'*64,key]
+    optional={**first,'event':'workflow_dispatch'}
+    del optional['run_attempt']
+    assert not held_pairs('example',[optional,{**first,'created_at':'invalid'}],200,now,request=recorded)
     assert held_pairs('example',[{**first,'head_branch':'test'}],200,now,request=recorded)==[]
     assert held_pairs('example',[first],200,now+dt.timedelta(days=1),request=recorded)==[]
     assert held_pairs('example',[first],200,now,request=lambda _:b'bad job')==[]
