@@ -331,6 +331,13 @@ def event_pairs(rows):
         subjects = details - ACTIONS
         if not subjects:
             continue
+        # Separate acts by the same politician or institution often have
+        # the same verb and setting. Look for a common subject in either
+        # headline or several corroborating details in the two bodies.
+        if (ha & hb & ACTIONS and names & focus and not (subjects & anchors)
+                and ha - na - ACTIONS - OCCASIONS and hb - nb - ACTIONS - OCCASIONS
+                and len(subjects) < 3):
+            continue
         nearby = max((len(shared) for x in wa for y in wb
                       if (shared := x & y) & subjects and shared & anchors), default=0)
         if nearby < 3:
@@ -341,7 +348,33 @@ def event_pairs(rows):
     return [(a, b) for _, a, b in sorted(pairs)]
 
 
-def third_accounts(leads, pages, checked, candidates):
+def read_matches(pages):
+    """Distinguish body matches from possible partners while allocating reads.
+
+    A repeated wire or a publication gap over two days will fail the
+    publisher's checks. Keep these matches for finding a third outlet but
+    do not let them cancel searches for a different account. The final
+    ownership, text, dates and independent review checks are still required.
+    """
+    indexes = list(pages)
+    matches = [(indexes[a], indexes[b]) for a, b in event_pairs(list(pages.values()))]
+    partners = defaultdict(set)
+    for a, b in matches:
+        left, right = pages[a], pages[b]
+        if set(left.get("wires", [])) & set(right.get("wires", [])):
+            continue
+        if left["heading"].casefold() == right["heading"].casefold():
+            continue
+        if left.get("date") and right.get("date"):
+            gap = dt.date.fromisoformat(left["date"]) - dt.date.fromisoformat(right["date"])
+            if abs(gap.days) > 2:
+                continue
+        partners[a].add(b)
+        partners[b].add(a)
+    return matches, partners
+
+
+def third_accounts(leads, pages, checked, candidates, relationships=None):
     """Reserve at most two reads in a later wave for possible third accounts.
 
     A lead must connect to two different already-read outlets whose article
@@ -349,8 +382,7 @@ def third_accounts(leads, pages, checked, candidates):
     """
     if len(pages) < 2:
         return []
-    indexes = list(pages)
-    matches = event_pairs([pages[i] for i in indexes])
+    matches, partners = relationships or read_matches(pages)
     if not matches:
         return []
     links = defaultdict(dict)
@@ -362,9 +394,10 @@ def third_accounts(leads, pages, checked, candidates):
             if not outlet.stopped and outlet.requests < PER_HOST:
                 links[a][b] = rank
     result, outlets, covered = [], set(), set()
-    for i, j in matches:
-        a, b = indexes[i], indexes[j]
-        if a in covered or b in covered:
+    for a, b in matches:
+        # Don't spend a reserved third read on an event for which we
+        # already hold a third candidate matching both accounts.
+        if a in covered or b in covered or partners.get(a, set()) & partners.get(b, set()):
             continue
         choices = links[a].keys() & links[b].keys()
         for k in sorted(choices, key=lambda k: (links[a][k]+links[b][k], k)):
@@ -398,7 +431,37 @@ def spread_events(candidates, labels):
     return primary + other
 
 
-def prioritize_reads(pairs, labels, pages, seeds):
+# Discovery hints only. Reorder existing pairs with several concrete
+# details, never assign a topic to a story from the section or headline.
+SPECIALIST_TERMS = (
+    tokens("substation electricity transmission solar renewable offshore battery reactor grid geothermal HVDC"),
+    tokens("semiconductor chip processor smartphone software chipset computing satellite microchip robotics"),
+)
+
+
+def specialist_leads(pairs, labels):
+    """Give one strong energy and technology pair each an early read per scan."""
+    if len(pairs) <= 4:
+        return pairs
+    terms = [specific(tokens(label)) for label in labels]
+    seen, priority = set(), []
+    for i, (a, b) in enumerate(pairs):
+        common = terms[a] & terms[b]
+        if len(common) < 3 or terms[a] == terms[b] or len(common - ACTIONS - OCCASIONS) < 2:
+            continue
+        for beat, keywords in enumerate(SPECIALIST_TERMS):
+            if beat not in seen and common & keywords:
+                seen.add(beat)
+                if i >= 4:
+                    priority.append(i)
+                break
+        if len(seen) == len(SPECIALIST_TERMS):
+            break
+    return pairs[:4] + [pairs[i] for i in priority] + [
+        pair for i, pair in enumerate(pairs[4:], 4) if i not in priority]
+
+
+def prioritize_reads(pairs, labels, pages, seeds, paired=None):
     """Complete a promising unpaired report before opening two new pages.
 
     Only the other outlet's observed link can be promoted. Prefer a close
@@ -407,8 +470,8 @@ def prioritize_reads(pairs, labels, pages, seeds):
     """
     if not pages:
         return pairs
-    indexes = list(pages)
-    paired = {indexes[i] for pair in event_pairs(list(pages.values())) for i in pair}
+    if paired is None:
+        _, paired = read_matches(pages)
     context = {}
     for i, page in pages.items():
         if i not in paired:
@@ -440,7 +503,7 @@ def prioritize_reads(pairs, labels, pages, seeds):
     return initial + confirm + new + other
 
 
-def follow_up_matches(pairs, labels, pages):
+def follow_up_matches(pairs, labels, pages, paired=None):
     """Move up to two close alternative leads forward for unpaired reports.
 
     May only reorder already eligible reads. A new outlet must share at
@@ -449,8 +512,8 @@ def follow_up_matches(pairs, labels, pages):
     """
     if not pages or len(pairs) <= 4:
         return pairs
-    indexes = list(pages)
-    paired = {indexes[i] for pair in event_pairs(list(pages.values())) for i in pair}
+    if paired is None:
+        _, paired = read_matches(pages)
     selected, seen = [], set()
     for i, (a, b) in enumerate(pairs):
         if b in pages:
@@ -579,13 +642,16 @@ def discover(request):
                     if len(wave) >= 4:
                         break
 
-            reserve = third_accounts(leads, pages, checked, candidates)
+            relationships = read_matches(pages)
+            reserve = third_accounts(leads, pages, checked, candidates, relationships)
             usable = [(a,b) for a,b in candidates if leads[a][0] is not leads[b][0]
                       and any(i not in checked for i in (a,b))
                       and all(i in pages or (i not in checked and not leads[i][0].stopped
                               and leads[i][0].requests < PER_HOST) for i in (a,b))]
-            ordered = prioritize_reads(spread_events(usable, labels), labels, pages, seeds)
-            ordered = follow_up_matches(ordered, labels, pages)
+            ordered = prioritize_reads(spread_events(usable, labels), labels, pages, seeds, relationships[1])
+            ordered = follow_up_matches(ordered, labels, pages, relationships[1])
+            if not checked:
+                ordered = specialist_leads(ordered, labels)
             for a, b in reserve + balance_national(ordered, leads, national, reads):
                 if leads[a][0] is leads[b][0]:
                     continue

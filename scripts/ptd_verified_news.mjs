@@ -9,6 +9,7 @@ import {appendFileSync,existsSync,readFileSync,writeFileSync,mkdirSync,renameSyn
 import {join,dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import '../assets/ptd-catalog.js';
+import {classifyResponse} from './ptd_service.mjs';
 import {readBriefing,reviewedBrief} from './ptd_briefing.mjs';
 import {edition, publicProblem, publicItem, sourceKey, isOriginal, diversePairs} from './ptd_original.mjs';
 import {TARGET,progress as dailyProgress,specialists,deskInfo,deskHosts,prioritizeGaps,localPhase} from './ptd_coverage.mjs';
@@ -274,6 +275,7 @@ const counts = () => {
   };
 };
 const apiErrors = new Map([
+  ['billing_hard_limit_reached','API billing limit reached'],['request_too_large','Request exceeds the service limit'],
   ['insufficient_quota','API quota unavailable'],['rate_limit_exceeded','API rate limit reached'],
   ['invalid_api_key','API key rejected'],['model_not_found','Model unavailable for this project'],
   ['unsupported_parameter','Unsupported request setting'],['unsupported_value','Unsupported setting value'],
@@ -679,7 +681,8 @@ function crossMatches(pages,fresh){
   return matches;
 }
 
-export async function preflight(prior,now,collect=discoverPages,stats={},backup=false,history=null,pooled=false){
+const compactRun=()=>process.env.PTD_NEWS_COMPACT==='1';
+export async function preflight(prior,now,collect=discoverPages,stats={},backup=false,history=null,pooled=false,compact=compactRun()){
   const {report,pages,exclude,national,feeds,releases,gaps,available,split}=pooled?
     await collectPool(prior,now,collect,backup):await readScan(prior,now,collect,backup,history);
   const bound=new Set(pages.map(p=>p.url));
@@ -709,7 +712,10 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
   }
   const selected=new Map(),pairs=[],known=new Set(),discarded=counts();
   const heldPairs=new Set((process.env.PTD_HELD_PAIRS||'').split(',').filter(x=>/^[a-f0-9]{64}$/.test(x)));
-  let room=evidenceLimit;
+  // After a real HTTP restriction, select a smaller, high-ranked set from
+  // the SAME full scan. Reserve two intact passages and date evidence as
+  // usual. Independent review retains its full evidence allowance.
+  let room=compact?12000:evidenceLimit;
   const options=[];
   // Common news vocabulary should not outrank a rarer shared name or place.
   const pagesByTerm=new Map();
@@ -760,7 +766,7 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
   for(const [a,b] of [...reserved,...balanced.filter(pair=>!reserved.includes(pair))]){
     // Reserve space for at least two whole passages on each new page.
     const need=[a,b].filter(p=>!selected.has(p.url)).reduce((n,p)=>n+minimumRoom(p),0);
-    if(need>room||pairs.length>=48){
+    if(need>room||pairs.length>=(compact?12:48)){
       discarded.add('evidence budget');continue;
     }
     room-=need;
@@ -965,10 +971,11 @@ Return exactly one record per draft id. Include in checked_source_ids every sour
 // One short retry across the entire production run, only if the service
 // explicitly reports a temporary failure. Never repeat a completed review.
 class TemporaryFailure extends NewsStop {}
-function httpFailure(stage,response,code){
+function httpFailure(stage,response,data){
+  const {code,detail}=classifyResponse(response,data);
   const reason=response.status===429&&!apiErrors.has(code)?
     'Service did not distinguish a rate limit from a quota or other restriction. No immediate retry':apiReason(code);
-  const message=stage+' HTTP '+response.status+'. '+reason+'.';
+  const message=stage+' HTTP '+response.status+'. '+reason+'.'+(detail?' '+detail+'.':'');
   const temporary=(response.status===429&&code==='rate_limit_exceeded')||
     ([500,502,503,504].includes(response.status)&&(!code||code==='server_error'));
   if(!temporary)stop(message);
@@ -1021,11 +1028,19 @@ export async function searchAPI(system,input,schema,name){
     input:[{role:'system',content:system},{role:'user',content:JSON.stringify(input)}],
     text:{format:{type:'json_schema',name,strict:true,schema}}
   };
+  if(closed&&compactRun()){
+    // Use a proportionate output allowance in the same model, including
+    // reasoning room. An incomplete response must still fail closed.
+    payload.max_output_tokens=stage==='Drafting'?Math.min(10000,2400+550*Math.floor(input.pages.length/2)):
+      Math.min(10000,2000+420*input.drafts.length);
+  }
+  const body=JSON.stringify(payload);
+  if(closed)console.log(stage+' request. '+Buffer.byteLength(body)+' bytes. Output allowance '+payload.max_output_tokens+'.');
   let r, data;
   try{
     r=await fetch('https://api.openai.com/v1/responses',{
       method:'POST',headers:{Authorization:'Bearer '+process.env.OPENAI_API_KEY,'Content-Type':'application/json'},
-      body:JSON.stringify(payload),signal:AbortSignal.timeout(300000)
+      body,signal:AbortSignal.timeout(300000)
     });
     data=await r.json();
   }catch(err){
@@ -1034,7 +1049,7 @@ export async function searchAPI(system,input,schema,name){
     if(!r.ok)httpFailure(stage,r);
     stop(stage+' HTTP '+r.status+'. No readable JSON response.');
   }
-  if(!r.ok)httpFailure(stage,r,data?.error?.code||data?.error?.type);
+  if(!r.ok)httpFailure(stage,r,data);
   if(!Array.isArray(data?.output)||data.status!=='completed'){
     stop(stage+' returned an incomplete response. '+apiReason(data?.incomplete_details?.reason||data?.error?.code)+'.');
   }
@@ -1086,7 +1101,12 @@ export async function generate(root=ROOT,now=Date.now(),ask=productionRequests()
         });
         const candidate_pairs=Object.fromEntries(pool.pairs.map(pair=>[pairKey(pair),pair]));
         const directions=evidenceWriter+' For each draft also supply alternative, a second independently phrased title and one complete 85–350 character lead with the same core facts. Use a different structure and opening, with no additional claims. It is a wording option for the same story with the same two sources, refs [1,2], and must meet every evidence and originality rule. For sport use Sports, the actual match location when established, and GB for the United Kingdom. Never infer nationality from a club, a league, a name or a news outlet. Omit uncertain optional country codes.';
-        const result=await ask(directions,{...brief,event_calendar,pages:pool.cards,candidate_pairs},
+        // Keep every recent title and event date. Full summaries remain
+        // available to validation and the independent reviewer.
+        const compact=compactRun();
+        const context=compact?{...brief,max_stories:Math.min(brief.max_stories,Math.floor(pool.cards.length/2)),
+          recent_published:brief.recent_published.map(({title,event_date})=>({title,event_date}))}:brief;
+        const result=await ask(directions,{...context,event_calendar,pages:pool.cards,candidate_pairs},
           sourceFormat(pool.cards,pool.pairs),'ptd_write_from_sources');
         const stories=result?.value?.stories;
         if(!Array.isArray(stories)||stories.length>brief.max_stories)stop('Invalid evidence draft list.');

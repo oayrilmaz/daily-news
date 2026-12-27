@@ -1,4 +1,7 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync,readFileSync,writeFileSync,mkdirSync,existsSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import {replayEdition as runPipeline,validate,provenance,page,EVIDENCE,DOMAINS} from './ptd_verified_news.mjs';
+// Keep fixtures deterministic even inside a live compact publishing slot.
+delete process.env.PTD_NEWS_COMPACT;
+import './ptd_service.test.mjs';
 // Existing tests use the exact-URL hosted review path, with offline technical page fixtures.
 const generate=(root,now,ask=searchAPI)=>runPipeline(root,now,ask,getReport);
 const now=Date.parse('2026-12-19T18:00:00Z'),a='https://www.bbc.com/news/fixture-library',b='https://www.france24.com/en/fixture-library';
@@ -1799,4 +1802,41 @@ test('dated context and two full passages survive a crowded writer packet withou
   assert.equal(pack.cards.length,36);
   assert(pack.cards.every(p=>p.passages.length>=2&&p.passages.some(x=>x.text.includes('Saturday'))));
   assert(pack.cards.flatMap(p=>p.passages).map(x=>x.text).join('').length<=32000);
+});
+
+test('a restricted slot shrinks the writing packet without dropping the independent reviewer',async t=>{
+  const report=sampleReport(24);
+  report.pairs=Array.from({length:12},(_,i)=>[2*i,2*i+1]);
+  for(const p of report.pages)p.lines=[p.lines[0].padEnd(470,'x'),p.lines[1].padEnd(413,'x')];
+  const prior={items:[],used_keys:[]};
+  const full=await preflight(prior,now,()=>report);
+  process.env.PTD_NEWS_COMPACT='1';
+  t.after(()=>{delete process.env.PTD_NEWS_COMPACT;});
+  const reduced=await preflight(prior,now,()=>report);
+  assert.equal(full.pairs.length,12);
+  assert(reduced.pairs.length>=5&&reduced.pairs.length<full.pairs.length);
+  assert(reduced.cards.every(p=>p.passages.length>=2));
+  assert(reduced.cards.flatMap(x=>x.passages).map(p=>p.text).join('').length<=12000);
+  const stages=[];
+  mockApi(t,body=>{
+    assert(body.max_output_tokens<10000);
+    assert.equal(body.tools,undefined);
+    stages.push(body.text.format.name);
+    return completed(stages.length===1?{decisions:{P1_P2:'drafted'},stories:[directDraft]}:
+      {reviews:[{...passageApproval,approved:false,reason:'not_independent'}]},[]);
+  });
+  const dir=root(t);
+  await assert.rejects(publish(dir,now,searchAPI,currentReport),/sources not independent/);
+  assert(!existsSync(join(dir,'data/ptd-ai-news.json')));
+  assert.deepEqual(stages,['ptd_write_from_sources','ptd_review_from_sources']);
+});
+
+test('a quota error masked by a generic code is a hard stop, even with Retry-After',async t=>{
+  let calls=0;
+  mockApi(t,()=>{calls++;return Response.json({error:{code:'rate_limit_exceeded',type:'insufficient_quota',
+    message:'secret upstream explanation'}},{status:429,headers:{'Retry-After':'1'}});});
+  const ask=productionRequests(()=>assert.fail('no retry on quota'));
+  await assert.rejects(publish(root(t),now,ask,currentReport),
+    e=>/quota unavailable/.test(e.message)&&!e.message.includes('secret upstream'));
+  assert.equal(calls,1);
 });
