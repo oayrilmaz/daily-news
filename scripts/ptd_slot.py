@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from zoneinfo import ZoneInfo
 
@@ -82,7 +83,7 @@ def scheduled_history(api, run_id):
             time.sleep(delay)
         try:
             rows = json.loads(subprocess.check_output(
-                ["gh", "api", api + "/workflows/ptd-world-news.yml/runs?branch=main&event=schedule&per_page=100"],
+                ["gh", "api", api + "/workflows/ptd-world-news.yml/runs?branch=main&per_page=100"],
                 timeout=30))["workflow_runs"]
             if any(r["id"] == run_id for r in rows):
                 return rows
@@ -91,14 +92,54 @@ def scheduled_history(api, run_id):
     raise RuntimeError("Cannot confirm the scheduled run budget")
 
 
+_receipt = re.compile(rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z) PTD held pairs v1 ([a-f0-9]{64}(?:,[a-f0-9]{64}){0,47})")
+
+
+def held_pairs(api, rows, run_id, now, *, request=None):
+    """Collect only opaque, recent pair IDs. This never grants a publishing slot."""
+    def read(path):
+        return subprocess.check_output(["gh", "api", "--allow-escape-sequences", api + path],
+                                       stderr=subprocess.DEVNULL, timeout=6)
+    get = request or read
+    found = set()
+    recent = now - dt.timedelta(hours=18)
+    previous = [r for r in rows if r["id"] < run_id and r["status"] == "completed"
+                and r["head_branch"] == "main" and r["event"] in ("schedule", "workflow_dispatch")
+                and r["run_attempt"] == 1 and recent <= instant(r["created_at"]) <= now]
+    for row in sorted(previous, key=lambda r: r["id"], reverse=True)[:4]:
+        try:
+            job, = json.loads(get(f'/runs/{int(row["id"])}/attempts/1/jobs'))["jobs"]
+            if job["run_id"] != row["id"] or job["run_attempt"] != 1 or job["status"] != "completed":
+                continue
+            step, = [s for s in job["steps"] if s["name"] ==
+                     "Research real events and independently review source evidence"]
+            if step["conclusion"] not in ("success", "failure"):
+                continue
+            start, end = instant(step["started_at"]), instant(step["completed_at"]) + dt.timedelta(seconds=1)
+            for line in get(f'/jobs/{int(job["id"])}/logs').splitlines():
+                match = _receipt.fullmatch(line)
+                if match and start <= instant(match[1].decode()) < end:
+                    found.update(match[2].decode().split(","))
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            # An unavailable log can only affect discovery, never the review or request budget.
+            continue
+    return sorted(found)[:384]
+
+
 def main():
     mode = "manual"
     now = dt.datetime.now(UTC)
     rows = None
-    if os.environ["GITHUB_EVENT_NAME"] == "schedule":
+    scheduled = os.environ["GITHUB_EVENT_NAME"] == "schedule"
+    if scheduled or os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
         api = f'repos/{os.environ["GITHUB_REPOSITORY"]}/actions'
         run_id = int(os.environ["GITHUB_RUN_ID"])
-        rows = scheduled_history(api, run_id)
+        try:
+            rows = scheduled_history(api, run_id)
+        except RuntimeError:
+            if scheduled:
+                raise
+            print("Pair history unavailable for this manual scan.")
         now = dt.datetime.now(UTC)
     feed = json.loads(Path("data/ptd-ai-news.json").read_text(encoding="utf-8"))
     today = daily_items(feed["items"], now)
@@ -106,22 +147,27 @@ def main():
     # Fourteen named beats in the current catalogue, plus Other news.
     # An unclassified item should never fill a missing beat.
     topics = {row["category"] for row in today.values()} - {"Other news"}
-    if rows is not None:
+    if scheduled:
         mode = choose(rows, run_id, now, count=count, attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
                       missing_topics=len(topics) < 14)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
         print("publish=" + str(bool(mode)).lower(), file=f)
-    if mode in ("primary", "retry"):
+    if mode and rows is not None:
+        held = held_pairs(api, rows, run_id, now)
+        print(f"Loaded {len(held)} recently held source pairs for this scan.")
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
-            print("PTD_NEWS_PRIMARY=1" if mode == "primary" else "PTD_NEWS_BACKUP=1", file=f)
-            print("PTD_NEWS_SLOT=" + str(int(now.timestamp()) // 28800), file=f)
+            if held:
+                print("PTD_HELD_PAIRS=" + ",".join(held), file=f)
+            if scheduled:
+                print("PTD_NEWS_PRIMARY=1" if mode == "primary" else "PTD_NEWS_BACKUP=1", file=f)
+                print("PTD_NEWS_SLOT=" + str(int(now.timestamp()) // 28800), file=f)
     day = now.astimezone(EASTERN).date()
     note = (f"{day} Eastern. {count}/{TARGET} reviewed original articles in main. "
             f"{max(0,TARGET-count)} still needed. {len(topics)} named topics covered. ")
     note += (f"Running {mode}." if mode else "Skipping a completed, duplicate or expired slot. No AI call.")
     print(note)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-        closed = previous_edition(rows, run_id, now, feed["items"]) if rows is not None else None
+        closed = previous_edition(rows, run_id, now, feed["items"]) if scheduled else None
         if closed:
             date, total = closed
             message = f"{date} Eastern closed with {total}/{TARGET} reviewed original articles in main."

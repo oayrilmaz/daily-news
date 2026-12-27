@@ -467,7 +467,8 @@ function evidenceLines(page,others,limit){
   });
   const chosen=[ranked[0]];
   let left=limit-ranked[0].line.length;
-  for(const item of ranked.slice(1).sort((a,b)=>b.score-a.score||a.i-b.i)){
+  const dated=item=>Number(!dateCue.test(page.lines[0])&&dateCue.test(item.line));
+  for(const item of ranked.slice(1).sort((a,b)=>dated(b)-dated(a)||b.score-a.score||a.i-b.i)){
     if(item.line.length>left)continue;
     chosen.push(item);
     left-=item.line.length;
@@ -478,9 +479,20 @@ function evidenceLines(page,others,limit){
 const numbered=(lines,id)=>lines.map((text,i)=>({id:id+'.'+(i+1),text}));
 const weekday=day=>new Date(day+'T12:00:00Z').toLocaleDateString('en-US',{weekday:'long',timeZone:'UTC'});
 const pairKey=pair=>pair.join('_');
-const minimumRoom=p=>Math.max(1100,p.lines[0].length+Math.min(...p.lines.slice(1).map(line=>line.length)));
-// At most 24 source pages are needed for 12 disjoint drafts. Reserve room
-// for dates and reporting context before admitting weaker repeated matches.
+// Key the two full validated accounts together. A new partner or an update to
+// either report earns another look. A rejected match never bans an outlet.
+export function pairFingerprint(a,b){
+  const parts=[a,b].map(p=>sourceKey(JSON.stringify([p.url,p.date,p.heading,p.lines,p.wires])));
+  return sourceKey(parts.sort().join('\n'));
+}
+// Reserve the lead and a complete dated paragraph if one exists. Avoid
+// charging every short article for characters that will never be supplied.
+function minimumRoom(p){
+  const tail=p.lines.slice(1),dated=tail.filter(line=>dateCue.test(line));
+  const choices=dated.length&&!dateCue.test(p.lines[0])?dated:tail;
+  const floor=Math.min(880,p.lines.slice(0,8).join('').length);
+  return Math.max(floor,p.lines[0].length+Math.min(...choices.map(line=>line.length)));
+}
 const evidenceLimit=32000;
 
 // The writer sees many possible pairs. The reviewer only needs the cited
@@ -683,6 +695,7 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
     }
   }
   const selected=new Map(),pairs=[],known=new Set(),discarded=counts();
+  const heldPairs=new Set((process.env.PTD_HELD_PAIRS||'').split(',').filter(x=>/^[a-f0-9]{64}$/.test(x)));
   let room=evidenceLimit;
   const options=[];
   // Common news vocabulary should not outrank a rarer shared name or place.
@@ -700,6 +713,9 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
       backup&&history?.submittedBodies&&[a,b].some(p=>history.submittedBodies.has(bodyKey(p)))?
       'already submitted text':pairIssue(a,b);
     if(issue){discarded.add(issue);continue;}
+    if(heldPairs.size&&heldPairs.has(pairFingerprint(a,b))){
+      discarded.add('unchanged pair held recently');continue;
+    }
     const left=terms.get(a), right=terms.get(b);
     const words=new Set([...left].filter(w=>right.has(w)));
     const dates=[a,b].filter(p=>p.lines.slice(0,6).some(line=>dateCue.test(line))).length;
@@ -711,6 +727,7 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
     const gapBonus=Number(hints.some(x=>gaps.missing_topics.includes(x.topic)))+
       Number(hints.some(x=>gaps.missing_regions.includes(x.region)));
     const quality=gapBonus+Math.min(10,words.size)+2*dates+freshness+2*Number(issuerPair)
+      +3*Number(dates===2)-4*Number(dates===0)
       -Number(a.wires.length>0)-Number(b.wires.length>0);
     const specific=[...words].reduce((s,w)=>s+2/pagesByTerm.get(w),0);
     const headingA=contentWords(a.heading),headingB=contentWords(b.heading);
@@ -815,7 +832,8 @@ function sourceFormat(cards,pairs){
   const page=obj({page_id:{type:'string',enum:cards.map(p=>p.id)},kind:{type:'string',enum:['primary','reporting']}});
   const outcome={type:'string',enum:[...decisions.keys()]};
   const byPair=Object.fromEntries(pairs.map(pair=>[pairKey(pair),outcome]));
-  return obj({decisions:obj(byPair),stories:arr(obj({...draftSchema.properties.stories.items.properties,sources:arr(page)}))});
+  return obj({decisions:obj(byPair),stories:arr(obj({...draftSchema.properties.stories.items.properties,
+    sources:arr(page),alternative:obj({title:str,lead:str,refs:arr(num)})}))});
 }
 // Print only known IDs and local reason labels. Never print free-form
 // model output, third-party instructions, article passages or drafts.
@@ -831,6 +849,12 @@ function checkDecisions(pool,value,stats){
   }
   stats.dependent_at_writing=Object.values(votes).filter(x=>x==='dependent_reporting').length;
   stats.different_events=Object.values(votes).filter(x=>x==='different_event').length;
+  // Retain only fixed-length hashes, never a draft, passage, URL or model
+  // response. A transport error, missing review or full edition is not a veto.
+  const held=pool.pairs.filter(pair=>['different_event','dependent_reporting','date_unclear',
+    'stale','not_news','conflict','insufficient_detail'].includes(votes[pairKey(pair)]))
+    .map(pair=>pairFingerprint(...pair.map(id=>pool.byID.get(id))));
+  if(held.length)console.log('PTD held pairs v1 '+held.join(','));
   if(!value.stories.length){
     if(keys.some(k=>votes[k]==='drafted'))stop('Writer marked a pair drafted but supplied no story. No review requested.');
     if(keys.some(k=>['corroborates','limit'].includes(votes[k])))stop('Inconsistent decision without a draft.');
@@ -847,6 +871,19 @@ function bindDraft(story,pool,votes){
     return {url:page.url,date:page.date,kind:s.kind};
   });
   return {...story,sources};
+}
+
+// The original and alternative wording are from the same writer request.
+// A local phrase collision can select the alternative BEFORE review. The
+// independent reviewer gets only the exact text proposed for publication.
+function chooseWording(story,pool,seen,now){
+  if(!story?.alternative)return story;
+  const {alternative,...original}=story;
+  let rejected;
+  const checked=validate(original,seen,[],now,why=>{rejected=why;});
+  if(checked)rejected=disqualify(checked,pool.selected);
+  if(rejected!=='source wording'||!alternative.title||!alternative.lead)return original;
+  return {...original,title:alternative.title,paragraphs:[{text:alternative.lead,refs:alternative.refs}]};
 }
 
 // A second pairing is never a second draft. It must come from the original
@@ -1028,14 +1065,15 @@ export async function generate(root=ROOT,now=Date.now(),ask=productionRequests()
           return {date,weekday:weekday(date)};
         });
         const candidate_pairs=Object.fromEntries(pool.pairs.map(pair=>[pairKey(pair),pair]));
-        const result=await ask(evidenceWriter,{...brief,event_calendar,pages:pool.cards,candidate_pairs},
+        const directions=evidenceWriter+' For each draft also supply alternative, a second independently phrased title and one complete 85–350 character lead with the same core facts. Use a different structure and opening, with no additional claims. It is a wording option for the same story with the same two sources, refs [1,2], and must meet every evidence and originality rule. For sport use Sports, the actual match location when established, and GB for the United Kingdom. Never infer nationality from a club, a league, a name or a news outlet. Omit uncertain optional country codes.';
+        const result=await ask(directions,{...brief,event_calendar,pages:pool.cards,candidate_pairs},
           sourceFormat(pool.cards,pool.pairs),'ptd_write_from_sources');
         const stories=result?.value?.stories;
         if(!Array.isArray(stories)||stories.length>brief.max_stories)stop('Invalid evidence draft list.');
         stats.drafted=stories.length;
         const votes=checkDecisions(pool,result.value,stats);
         const seen=new Map([...pool.selected].map(([url,p])=>[url,{url,title:p.heading}]));
-        return {value:{stories:stories.map(s=>bindDraft(s,pool,votes))},seen,pool,votes};
+        return {value:{stories:stories.map(s=>chooseWording(bindDraft(s,pool,votes),pool,seen,now))},seen,pool,votes};
       },
       receipts(links){return links.map(s=>pool.selected.get(s.url));},
       reviewOptions,
