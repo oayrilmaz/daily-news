@@ -37,6 +37,7 @@ const verdicts = new Map([
   ['insufficient_context','source context insufficient'],
   ['not_independent','sources not independent'],
   ['unsupported_claim','claim not supported'],
+  ['unsupported_optional_detail','optional detail not supported'],
   ['date_mismatch','event or source date mismatch'],
   ['location_or_category','country or topic mismatch'],
   ['too_close_to_source','wording too close to a source'],
@@ -160,6 +161,11 @@ function reviewFormat(drafts){
     checked_source_ids:arr({type:'string',enum:ids})
   };
   if(passages.length)properties.supporting_passages=arr({type:'string',enum:passages});
+  if(drafts.some(d=>d.alternative))properties.alternative=obj({
+    approved:{type:'boolean'},reason:{type:'string',enum:[...verdicts.keys()]},
+    checked_source_ids:arr({type:'string',enum:ids}),
+    supporting_passages:arr({type:'string',enum:passages})
+  });
   return obj({reviews:arr(obj(properties))});
 }
 function reviewDraft(v,i,pages,extract=passagesFor){
@@ -718,7 +724,7 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
       console.log('Matched '+matches.length+' new pairs using '+pending.length+' unused pages from the first scan.');
     }
   }
-  const selected=new Map(),pairs=[],known=new Set(),discarded=counts();
+  const selected=new Map(),pairs=[],known=new Set(),discarded=counts(),partnerCount=new Map();
   const heldPairs=new Set((process.env.PTD_HELD_PAIRS||'').split(',').filter(x=>/^[a-f0-9]{64}$/.test(x)));
   // After a real HTTP restriction, select a smaller, high-ranked set from
   // the SAME full scan. Reserve two intact passages and date evidence as
@@ -776,6 +782,12 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
   let matched=0;
   for(const pair of [...reserved,...balanced.filter(pair=>!reserved.includes(pair))]){
     const [a,b]=pair;
+    // After the diverse first choices, limit repeat pairings of one page.
+    // Keep room in the writer's decision list for distinct events and retain
+    // up to two other accounts for each source. No source gate is relaxed.
+    if([a,b].some(p=>(partnerCount.get(p.url)||0)>=3)){
+      discarded.add('repeated event partner');continue;
+    }
     // Reserve space for at least two whole passages on each new page.
     const need=[a,b].filter(p=>!selected.has(p.url)).reduce((n,p)=>n+minimumRoom(p),0);
     if(need>room||pairs.length>=(compact?12:48)){
@@ -785,6 +797,7 @@ export async function preflight(prior,now,collect=discoverPages,stats={},backup=
     room-=need;
     for(const p of [a,b])if(!selected.has(p.url))selected.set(p.url,{...p,id:'P'+(selected.size+1)});
     pairs.push([selected.get(a.url).id,selected.get(b.url).id]);
+    for(const p of [a,b])partnerCount.set(p.url,(partnerCount.get(p.url)||0)+1);
   }
   if(history&&!backup){
     // An alternate URL or paragraph split must not turn a submitted report
@@ -913,8 +926,10 @@ function bindDraft(story,pool,votes){
 }
 
 // The original and alternative wording are from the same writer request.
-// A local phrase collision can select the alternative BEFORE review. The
-// independent reviewer gets only the exact text proposed for publication.
+// A local phrase collision can select the alternative BEFORE review. If the
+// original passes local checks, keep the shorter alternative for a separate
+// verdict in the same review request, never as an unreviewed rewrite.
+const sourcePairKey=story=>JSON.stringify(story.sources.map(s=>s.url));
 function chooseWording(story,pool,seen,now){
   if(!story?.alternative)return story;
   const {alternative,...original}=story;
@@ -1115,7 +1130,7 @@ export async function generate(root=ROOT,now=Date.now(),ask=productionRequests()
           return {date,weekday:weekday(date)};
         });
         const candidate_pairs=Object.fromEntries(pool.pairs.map(pair=>[pairKey(pair),pair]));
-        const directions=evidenceWriter+' For each draft also supply alternative, a second independently phrased title and one complete 85–350 character lead with the same core facts. Use a different structure and opening, with no additional claims. It is a wording option for the same story with the same two sources, refs [1,2], and must meet every evidence and originality rule. For sport use Sports, the actual match location when established, and GB for the United Kingdom. Never infer nationality from a club, a league, a name or a news outlet. Omit uncertain optional country codes.';
+        const directions=evidenceWriter+' For each draft also supply alternative, a second independently phrased title and one complete 85–350 character lead with the same core facts. Use a different structure and opening, with no additional claims. Make it a minimum confirmed account of the same action, actors, date, place and result, omitting every optional detail that might not be established by both sources. It is a wording option for the same story with the same two sources, refs [1,2], and must meet every evidence and originality rule. For sport use Sports, the actual match location when established, and GB for the United Kingdom. Never infer nationality from a club, a league, a name or a news outlet. Omit uncertain optional country codes.';
         // Keep every recent title and event date. Full summaries remain
         // available to validation and the independent reviewer.
         const compact=compactRun();
@@ -1128,7 +1143,16 @@ export async function generate(root=ROOT,now=Date.now(),ask=productionRequests()
         stats.drafted=stories.length;
         const votes=checkDecisions(pool,result.value,stats);
         const seen=new Map([...pool.selected].map(([url,p])=>[url,{url,title:p.heading}]));
-        return {value:{stories:stories.map(s=>chooseWording(bindDraft(s,pool,votes),pool,seen,now))},seen,pool,votes};
+        const bound=stories.map(s=>bindDraft(s,pool,votes));
+        const chosen=bound.map(s=>chooseWording(s,pool,seen,now));
+        const alternatives=new Map();
+        for(const [i,s] of bound.entries()){
+          if(!s?.alternative||!chosen[i]||chosen[i].paragraphs!==s.paragraphs)continue;
+          const {title,lead,refs}=s.alternative;
+          if(title===s.title&&s.paragraphs.length===1&&lead===s.paragraphs[0].text)continue;
+          alternatives.set(sourcePairKey(chosen[i]),{title,lead,refs});
+        }
+        return {value:{stories:chosen},seen,pool,votes,alternatives};
       },
       receipts(links){return links.map(s=>pool.selected.get(s.url));},
       reviewOptions,
@@ -1140,7 +1164,10 @@ export async function generate(root=ROOT,now=Date.now(),ask=productionRequests()
           if(!s.passages.length)stop('Missing direct source evidence.');
           s.possible_wire_credits=pool.selected.get(s.url).wires;
         }
-        const result=await ask(evidenceReviewer,input,schema,'ptd_review_from_sources');
+        const alternatives=input.drafts.some(d=>d.alternative);
+        const directions=evidenceReviewer+(alternatives?`
+Some drafts include an alternative with a shorter title and lead written before this review. Independently evaluate the exact original and the exact alternative using only that draft's own sources. The alternative has the same event date, place, countries, topic and source list; its own paragraphs replace the original paragraphs, and it has no analysis. Require every fact and original wording to pass the same standards, and separately return all checked_source_ids and supporting_passages for the alternative. Do not transfer the original's verdict or citations to the alternative. If the original is rejected only for wording too close to a source, the alternative may pass if it is independently verified. Use unsupported_optional_detail only when the original has a peripheral factual clause not supported by both accounts, the central event, actor, date, place and result are fully supported, and the alternative removes that clause without changing the central event. If the central claim, event date, source independence, location, classification or factual consistency fails, reject both; never approve a narrower alternative to override such a failure. If no alternative is supplied, return alternative approved false, reason other, and empty ID arrays. Never write replacement text. These are alternative versions of one event, not duplicates. If the original passes, prefer it.`:'');
+        const result=await ask(directions,input,schema,'ptd_review_from_sources');
         return {value:result?.value,seen:new Map()};
       }
     };
@@ -1439,11 +1466,26 @@ async function publishEdition(root,now,provider,stats={},history=null){
   stats.stories=ready.length;
   stats.extra_pairs=cases.length-ready.length;
   const extract=pipeline.reviewPassages?.(cases.map(c=>c.story),pages);
+  const alternatives=[];
   const drafts=cases.map(({story,group},i)=>{
     const candidate=reviewDraft(story,i,pages,extract);
     if(stats.extra_pairs)candidate.event_group=group+1;
+    const proposed=draft.alternatives?.get(sourcePairKey(ready[group]));
+    if(proposed){
+      const alt=validate({...story,topic:story.category,
+        sources:story.sources.map(s=>({url:s.url,date:s.published,kind:s.kind})),
+        title:proposed.title,paragraphs:[{text:proposed.lead,refs:proposed.refs}],
+        why_it_matters:'',why_refs:[]},draft.seen,
+        [...prior.items,...supplemental,...ready.filter((_,j)=>j!==group),
+         ...alternatives.filter(x=>x.group!==group).map(x=>x.story)],now);
+      if(alt&&!publicProblem(alt)&&!disqualify(alt,pages)){
+        alternatives.push({i,group,story:alt});
+        candidate.alternative={title:alt.title,paragraphs:alt.paragraphs};
+      }
+    }
     return candidate;
   });
+  if(alternatives.length)console.log('Independent review includes '+alternatives.length+' prewritten shorter alternatives. No additional model request.');
   if(pipeline.reviewOptions)console.log('Reviewing '+ready.length+' events with '+stats.extra_pairs+' additional source pairs.');
   const review=await pipeline.review({
     now:new Date(now).toISOString(),recent_published:recent,drafts
@@ -1459,9 +1501,24 @@ async function publishEdition(root,now,provider,stats={},history=null){
   const added=[],withheld=counts(),decided=ready.map(()=>[]);
   stats.dependent=0;
   stats.context=0;
-  for(const [i,{story:v,group}] of cases.entries()){
+  stats.alternative_approved=0;
+  for(const [i,{story:original,group}] of cases.entries()){
     const r=rr.find(x=>x.id===i+1);
-    const problem=reviewDecision(drafts[i],r,review.seen)||publicProblem(v);
+    let v=original;
+    let problem=reviewDecision(drafts[i],r,review.seen)||publicProblem(v);
+    const alternate=alternatives.find(x=>x.i===i);
+    // A shorter version may remedy only an explicitly identified wording or
+    // peripheral-detail failure, not a substantive veto or missing evidence.
+    // The exact alternate must receive its own affirmative review and IDs.
+    if(alternate&&r.approved===false&&
+       ['too_close_to_source','unsupported_optional_detail'].includes(r.reason)&&
+       r.alternative?.approved===true&&
+       !reviewDecision(drafts[i],r.alternative,review.seen)){
+      v=alternate.story;
+      problem='';
+      stats.alternative_approved++;
+      console.log('Reviewer '+pipeline.pairLabel(v)+'. shorter alternative independently verified.');
+    }
     if(pipeline.pairLabel)console.log('Reviewer '+pipeline.pairLabel(v)+'. '+(problem||'verified')+'.');
     if(pipeline.pairLabel&&problem===verdicts.get('not_independent')){
       const [a,b]=v.sources.map(s=>pages.get(s.url));
