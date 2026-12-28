@@ -605,8 +605,6 @@ function render(keep=false){
     lane==='news'?'Global news timeline':lane==='videos'?'Videos':'My timeline');
   const isFiltered=Object.values(filters).some(Boolean);
   const front=lane==='news'&&!isFiltered;
-  const analysisLink=$('analysisLink');
-  if(analysisLink)analysisLink.hidden=!front;
   const current=front?active.filter(x=>x.day===today&&!x.item.archived):[];
   navDays=lane==='news'?[...new Set([today,...all.filter(x=>match(x,'day')).map(x=>x.day)])].sort().reverse():[];
   if(current.length>1){
