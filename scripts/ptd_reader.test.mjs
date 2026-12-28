@@ -346,3 +346,11 @@ test('Offline browser checks for mobile and desktop story actions', {skip:!chrom
     }
   }
 });
+
+test('the default global news timeline has no promotional heading for one subject',()=>{
+  const home=read('index.html');
+  assert.doesNotMatch(home,/id="analysisLink"|href="\/analysis\/"|Energy (?:&amp;|&) technology ·/i);
+  assert.doesNotMatch(read('assets/ptd-timeline.js'),/analysisLink/);
+  assert.match(read('support.html'),/href="\/analysis\/"/);
+  assert.match(read('analysis/index.html'),/Energy &amp; technology/);
+});
