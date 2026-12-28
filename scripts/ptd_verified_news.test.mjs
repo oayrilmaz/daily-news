@@ -1886,3 +1886,59 @@ test('a further account of one event reaches the writer ahead of unrelated repor
   assert.equal(pool.pairs.slice(0,2).flat().filter(p=>p==='P1').length,2);
   assert(pool.pairs.length>2);
 });
+
+test('a prewritten shorter version is independently reviewed in the same request, never overriding a substantive veto',async t=>{
+  const alternative={title:'Lyon residents gain access to a new library',
+    lead:'On Saturday, a public reading facility began lending books to residents of Lyon, with space available for study.',refs:[1,2]};
+  for(const [reason,approved,receipt,expected] of [
+    ['too_close_to_source',true,'valid',true],
+    ['unsupported_optional_detail',true,'valid',true],
+    ['unsupported_claim',true,'valid',false],
+    ['not_independent',true,'valid',false],
+    ['date_mismatch',true,'valid',false],
+    ['too_close_to_source',true,'wrong',false],
+    ['too_close_to_source',false,'valid',false],
+    ['too_close_to_source',true,'missing',false]
+  ]){
+    const dir=root(t),stats={},calls=[];
+    const ask=(_s,input,schema,name)=>{
+      calls.push(name);
+      if(name==='ptd_write_from_sources')return {value:{decisions:{P1_P2:'drafted'},stories:[{...directDraft,alternative}]}};
+      const d=input.drafts[0];
+      assert.equal(d.title,directDraft.title);
+      assert.deepEqual(d.alternative,{title:alternative.title,paragraphs:[{text:alternative.lead,refs:[1,2]}]});
+      assert(schema.properties.reviews.items.properties.alternative);
+      const alt={...decide(d,approved?'verified':'too_close_to_source')};
+      delete alt.id;
+      if(receipt==='wrong')alt.supporting_passages=['D9S1.1','D9S2.1'];
+      if(receipt==='missing')delete alt.supporting_passages;
+      return {value:{reviews:[{...decide(d,reason),alternative:alt}]}};
+    };
+    if(expected){
+      const result=await publish(dir,now,ask,currentReport,stats);
+      assert.equal(result.added.length,1);
+      assert.equal(result.added[0].title,alternative.title);
+      assert.equal(result.added[0].summary,alternative.lead);
+      assert.equal(stats.alternative_approved,1);
+      const feed=JSON.parse(readFileSync(join(dir,'data/ptd-ai-news.json')));
+      assert.equal(feed.items.length,1);
+      assert.equal(feed.items[0].title,alternative.title);
+      assert(!JSON.stringify(feed).includes('"alternative"'));
+      assert.equal(feed.used_keys.length,2);
+    }else{
+      await assert.rejects(publish(dir,now,ask,currentReport,stats),/No independently reviewed drafts approved/);
+      assert(!existsSync(join(dir,'ai-news')));
+    }
+    assert.deepEqual(calls,['ptd_write_from_sources','ptd_review_from_sources']);
+  }
+});
+
+test('repeat partners cannot crowd out distinct candidate pairs',async()=>{
+  const report=sampleReport(12);
+  report.pairs=[...Array.from({length:7},(_,i)=>[0,i+1]),[8,9],[10,11]];
+  const pool=await preflight({items:[]},now,()=>report);
+  const hub=pool.cards.find(p=>p.heading===report.pages[0].heading&&p.publisher===new URL(report.pages[0].url).hostname.replace(/^www\./,''));
+  assert(hub);
+  assert(pool.pairs.filter(pair=>pair.includes(hub.id)).length<=3);
+  assert(pool.pairs.length>=4);
+});
