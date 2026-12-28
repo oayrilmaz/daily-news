@@ -135,6 +135,12 @@ class Section(r.Article):
         return super().ignore_tag(tag)
 
     def handle_starttag(self, tag, attrs):
+        # On a news index "teaser" is often the class of an article card.
+        # It remains excluded from actual evidence by the article reader.
+        # Preserve all other markers, including sponsored and hidden.
+        if tag in ("article", "a", "h1", "h2", "h3", "h4", "div", "span"):
+            attrs = [(k, re.sub(r"(?<![^ _-])teaser(?=[ _-]|$)", "", v, flags=re.I)
+                      if k == "class" and v else v) for k, v in attrs]
         super().handle_starttag(tag, attrs)
         if tag == "a":
             self.capture = None
@@ -144,22 +150,26 @@ class Section(r.Article):
                 return
             url = address(self.base, a.get("href"), self.hosts)
             if url:
-                self.capture = (url, [], a.get("aria-label") or a.get("title") or "")
+                self.capture = (url, [], [], a.get("aria-label") or "", a.get("title") or "")
 
     def handle_data(self, value):
         super().handle_data(value)
         if self.capture and self.stack and not self.stack[-1][1]:
             self.capture[1].append(value)
+            if any(t in ("h1", "h2", "h3", "h4") for t, _, _ in self.stack):
+                self.capture[2].append(value)
 
     def handle_endtag(self, tag):
         if tag == "a" and self.capture:
-            url, parts, accessible_name = self.capture
+            url, parts, heading, accessible_name, title = self.capture
             self.capture = None
-            # Some visible cards put a heading beside a labelled image link.
-            # Its accessible name is a discovery hint, never article evidence.
-            label = r.tidy(" ".join(parts)) or r.tidy(accessible_name)
-            if 20 <= len(label) <= 380 and len(tokens(label)) >= 2:
-                self.links.setdefault(url, label[:200])
+            # A card may wrap a long description, or say just "Read more".
+            # Try each label independently, solely to find links to read.
+            for value in (" ".join(heading), " ".join(parts), accessible_name, title):
+                label = r.tidy(value)
+                if 20 <= len(label) <= 380 and len(tokens(label)) >= 2:
+                    self.links.setdefault(url, label[:200])
+                    break
         super().handle_endtag(tag)
 
     def leads(self, html):
@@ -236,6 +246,31 @@ class Publisher:
         return None
 
 
+def other_angles(pages, words, containing):
+    """Find a different angle on a read story in already observed links.
+
+    A local outlet may headline a specific consequence mentioned later by
+    another publisher. Require three shared terms in ONE paragraph, including
+    a subject from the headline or lead and a descriptive detail. Do not
+    combine scattered background references or treat a link as evidence.
+    """
+    found = {}
+    for i, page in pages.items():
+        focus = specific(tokens(page["heading"] + " " + page["lines"][0])) - ACTIONS - OCCASIONS
+        for line in page["lines"][3:6]:
+            terms = specific(tokens(line))
+            anchors = focus & terms
+            if not anchors:
+                continue
+            details = specific(tokens(" ".join(w for w in line.split() if w.islower()))) - ACTIONS - OCCASIONS
+            for j in {k for t in anchors for k in containing[t] if k not in pages}:
+                shared = terms & words[j]
+                if len(shared) >= 3 and shared & details:
+                    pair = (min(i, j), max(i, j))
+                    found[pair] = max(found.get(pair, 0), len(shared))
+    return sorted(found, key=lambda pair: (-found[pair], pair))
+
+
 def overlaps(labels, pages=None):
     """Sparse term index. A match is a reason to read, never to publish."""
     words = [tokens(label) for label in labels]
@@ -284,7 +319,11 @@ def overlaps(labels, pages=None):
         elif (descriptive[a] and descriptive[b] and not detail):
             score *= .45
         matches.append((-score, a, b))
-    return [(a, b) for _, a, b in sorted(matches)]
+    ranked = [(a, b) for _, a, b in sorted(matches)]
+    if pages:
+        known = set(ranked)
+        ranked.extend(pair for pair in other_angles(pages, words, containing) if pair not in known)
+    return ranked
 
 
 def event_pairs(rows):
@@ -431,31 +470,26 @@ def spread_events(candidates, labels):
     return primary + other
 
 
-# Discovery hints only. Reorder existing pairs with several concrete
-# details, never assign a topic to a story from the section or headline.
-SPECIALIST_TERMS = (
-    tokens("substation electricity transmission solar renewable offshore battery reactor grid geothermal HVDC"),
-    tokens("semiconductor chip processor smartphone software chipset computing satellite microchip robotics"),
-)
-
-
-def specialist_leads(pairs, labels):
-    """Give one strong energy and technology pair each an early read per scan."""
-    if len(pairs) <= 4:
+def specialist_leads(pairs, leads, desks):
+    """Try two distinct developments from any specialist desks in this scan."""
+    if not desks or len(pairs) <= 4:
         return pairs
-    terms = [specific(tokens(label)) for label in labels]
-    seen, priority = set(), []
-    for i, (a, b) in enumerate(pairs):
-        common = terms[a] & terms[b]
-        if len(common) < 3 or terms[a] == terms[b] or len(common - ACTIONS - OCCASIONS) < 2:
+    terms = [specific(tokens(label)) for _, _, label in leads]
+    outlets = {leads[i][0] for pair in pairs[:4] for i in pair}
+    seen = set().union(*(terms[a] & terms[b] for a, b in pairs[:4]))
+    priority = []
+    for i, (a, b) in enumerate(pairs[4:], 4):
+        sites = {leads[a][0], leads[b][0]}
+        if len(sites) != 2 or sites & outlets or not any(site.section in desks for site in sites):
             continue
-        for beat, keywords in enumerate(SPECIALIST_TERMS):
-            if beat not in seen and common & keywords:
-                seen.add(beat)
-                if i >= 4:
-                    priority.append(i)
-                break
-        if len(seen) == len(SPECIALIST_TERMS):
+        common = terms[a] & terms[b]
+        if (len(common) < 3 or terms[a] == terms[b] or len(common & seen) >= 2
+                or len(common - ACTIONS - OCCASIONS) < 2):
+            continue
+        outlets.update(sites)
+        seen.update(common)
+        priority.append(i)
+        if len(priority) == 2:
             break
     return pairs[:4] + [pairs[i] for i in priority] + [
         pair for i, pair in enumerate(pairs[4:], 4) if i not in priority]
@@ -475,7 +509,7 @@ def prioritize_reads(pairs, labels, pages, seeds, paired=None):
     context = {}
     for i, page in pages.items():
         if i not in paired:
-            text = page["heading"] + " " + " ".join(page["lines"][:3])[:1100]
+            text = page["heading"] + " " + " ".join(page["lines"][:6])
             terms = specific(tokens(text))
             details = specific(tokens(" ".join(w for w in text.split() if w.islower())))
             context[i] = (terms, details - OCCASIONS - ACTIONS, tokens(page["heading"]))
@@ -593,6 +627,20 @@ def newsroom_seeds(leads, candidates):
     return list(selected.values())
 
 
+def defer_old_indexes(pairs, leads, pages):
+    """Give alternative publishers first use of the remaining read budget.
+
+    Two dated but expired articles and no usable reads can signal an archive.
+    Retain those links as fallbacks and resume normal priority after a hit.
+    """
+    current, deferred = [], []
+    for pair in pairs:
+        pending = (leads[i][0].counts for i in pair if i not in pages)
+        stale = any(c["outside_window"] >= 2 and not c["read"] for c in pending)
+        (deferred if stale else current).append(pair)
+    return current + deferred
+
+
 def discover(request):
     now = dt.datetime.fromisoformat(request["now"].replace("Z", "+00:00"))
     if now.tzinfo is None:
@@ -651,8 +699,9 @@ def discover(request):
             ordered = prioritize_reads(spread_events(usable, labels), labels, pages, seeds, relationships[1])
             ordered = follow_up_matches(ordered, labels, pages, relationships[1])
             if not checked:
-                ordered = specialist_leads(ordered, labels)
-            for a, b in reserve + balance_national(ordered, leads, national, reads):
+                ordered = specialist_leads(ordered, leads, set(desks))
+            queue = reserve + balance_national(ordered, leads, national, reads)
+            for a, b in defer_old_indexes(queue, leads, pages):
                 if leads[a][0] is leads[b][0]:
                     continue
                 if any(i in checked and i not in pages for i in (a, b)):

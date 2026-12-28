@@ -109,7 +109,7 @@ const regional=[
 // Robots, paywall, canonical, date and independence checks still apply each time.
 const recentReaders=new Set(['www.rte.ie','www.indiatoday.in','www.hindustantimes.com','www.jpost.com','www.middleeasteye.net',
   'punchng.com','www.jamaicaobserver.com','www.cricket.com.au','www.icc-cricket.com','www.goal.com','phys.org',
-  'www.power-technology.com','www.renewableenergyworld.com','www.nme.com','simpleflying.com']);
+  'www.nme.com','simpleflying.com']);
 export const deskInfo=new Map(desks.flatMap(([topic,region,...urls])=>urls.map(path=>['https://'+path,{topic,region}])));
 for(const [topic,region,...urls] of regional.flat())for(const path of urls){
   const url='https://'+path;
@@ -133,6 +133,16 @@ export function specialists(now,backup,gaps,sections,available){
   const beat=rotation%3===0||!missing.length?world:missing[turn%missing.length];
   const list=pairedURLs(beat).filter(url=>!taken.has(new URL(url).hostname)&&available(url));
   for(const url of list)taken.add(new URL(url).hostname);
+  // A regional override can otherwise leave both of these desks without
+  // their matching general newsroom. Keep the same host and section limits.
+  const peers=[];
+  if(beat===world)peers.push('https://www.thehansindia.com/news/international');
+  if(beat[1]==='india-news')peers.push('https://www.thehansindia.com/news/national');
+  if(sections.includes('https://globalnews.ca/world/'))peers.push('https://www.rte.ie/news/world/');
+  for(const url of peers){
+    const host=new URL(url).hostname;
+    if(!taken.has(host)&&available(url)){list.push(url);taken.add(host);}
+  }
   for(const [,,...paths] of regional[localPhase(now,backup)])for(const path of paths){
     const url='https://'+path,host=new URL(url).hostname;
     if(!taken.has(host)&&available(url)){list.push(url);taken.add(host);}
@@ -156,7 +166,7 @@ export function prioritizeGaps(options,gaps){
   for(const option of options){
     if(!missing.size)break;
     const {pages,words}=option;
-    if(words.size<2||pages.some(p=>used.has(p.url)))continue;
+    if(option.rank<0||words.size<2||pages.some(p=>used.has(p.url)))continue;
     const hints=pages.map(p=>deskInfo.get(p.section)).filter(Boolean);
     const topic=hints[0]?.topic;
     if(!missing.has(topic)||hints.some(h=>h.topic!==topic))continue;

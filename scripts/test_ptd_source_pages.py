@@ -315,15 +315,24 @@ class MatcherTests(unittest.TestCase):
                   "Delhi tram line launches", "Delhi launches new tram line",
                   "Solar grid launched in Tunis", "Solar grid launched in Tunis",
                   "Rotterdam damaged grid", "Rotterdam grid repairs",
+                  "Baku hosts cycling championship", "Cycling championship begins in Baku",
+                  "Baku welcomes cycling championship", "Cycling championship finishes in Baku",
                   "Evora factory launches processor production", "Factory starts processor production in Evora",
                   "Lima utility installs solar grid storage", "Lima installs solar storage near airport",
                   "Athens launches solar battery programme", "Solar battery programme unveiled in Athens"]
         pairs = [(i, i+1) for i in range(0, len(labels), 2)]
-        ordered = d.specialist_leads(pairs, labels)
+        class Site:
+            def __init__(self, i):
+                self.section = str(i)
+        leads = [(Site(i), "", label) for i, label in enumerate(labels)]
+        desks = {site.section for site, _, _ in leads}
+        ordered = d.specialist_leads(pairs, leads, desks)
         self.assertEqual(ordered[:4], pairs[:4])
-        self.assertEqual(ordered[4:6], [pairs[6], pairs[7]])
+        self.assertEqual(ordered[4:6], [pairs[6], pairs[8]])
         self.assertCountEqual(ordered, pairs)
         self.assertEqual(ordered[-1], pairs[-1])
+        self.assertEqual(d.specialist_leads(pairs, leads, set()), pairs)
+        self.assertEqual(d.specialist_leads(pairs, leads, {"18"})[4], pairs[9])
 
     def test_confirm_readable_report_ahead_of_unrelated_teasers_under_same_budget(self):
         labels = ["Lima hospital opens surgery unit", "Lima opens new tramway",
@@ -477,6 +486,38 @@ class DiscoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(d.r.Hold,"canonical_mismatch"):
             capture("<link rel='canonical' href='/other'>"+element)
 
+    def test_visible_teaser_links_are_leads_only_and_keep_all_exclusions(self):
+        title = "Lyon opens its riverside library"
+        path = "/article/fixture-story"
+        def capture(snippet):
+            return d.Section(FIXED_SECTIONS[0], REQUEST["domains"]).leads(snippet)
+        card = (f'<article class="news-teaser"><a href="{path}" class="teaser__link">'
+                f'<h2 class="teaser-title">{title}</h2><p>{"Long description " * 40}</p></a></article>')
+        expected = {"https://apnews.com" + path: title}
+        self.assertEqual(capture(card), expected)
+        self.assertEqual(capture(f'<a href="{path}" aria-label="{title}">Read more</a>'), expected)
+        self.assertEqual(capture(f'<a href="{path}" aria-label="Read" title="{title}">Go</a>'), expected)
+        for marker in ("teaser-sponsored", "related-teaser", "hidden teaser", "teaser-sidebar"):
+            self.assertFalse(capture(card.replace("news-teaser", marker)))
+        self.assertFalse(capture(card.replace("<a ", '<a rel="nofollow" ')))
+        self.assertFalse(capture(card.replace("<a ", '<a aria-hidden="true" ')))
+        self.assertFalse(capture(card.replace(path, "https://www.dawn.com/article/fixture-story")))
+        with self.assertRaisesRegex(d.r.Hold, "restricted"):
+            capture('<meta name="robots" content="noai">' + card)
+        with self.assertRaisesRegex(r.Hold, "metadata"):
+            r.extract(PAGE.replace("<article>", '<article class="teaser">'), URL, None, as_of=ANOW)
+
+    def test_repeat_expired_reads_yield_to_another_source_without_discarding_links(self):
+        sites = [d.Publisher(url, REQUEST["domains"], 0) for url in FIXED_SECTIONS]
+        leads = [(site, "", "Headline") for site in sites]
+        pairs = [(0, 1), (2, 3)]
+        sites[1].counts["outside_window"] = 1
+        self.assertEqual(d.defer_old_indexes(pairs, leads, {}), pairs)
+        sites[1].counts["outside_window"] += 1
+        self.assertEqual(d.defer_old_indexes(pairs, leads, {}), pairs[::-1])
+        sites[1].counts["read"] += 1
+        self.assertEqual(d.defer_old_indexes(pairs, leads, {}), pairs)
+
     def test_no_date_guessing(self):
         ok = r.extract(PAGE, URL, None, as_of=ANOW)
         self.assertEqual(ok["date"], DAY)
@@ -591,6 +632,63 @@ class DiscoveryTests(unittest.TestCase):
         self.assertFalse(d.overlaps(labels))
         read = {0:{"heading":labels[0], "lines":["Marais tramway begins operations in Lyon on Saturday."]}}
         self.assertEqual(d.overlaps(labels,read),[(0,1)])
+
+    def test_third_publisher_with_local_impact_in_later_paragraph(self):
+        labels = ["Lyon opens tramway extension", "New tramway opens in Lyon",
+                  "Lyon commuters regain riverside access", "Lyon commuters protest housing shortage"]
+        sites = [d.Publisher(url, REQUEST["domains"], 0) for url in FIXED_SECTIONS]
+        leads = [(site, "", title) for site, title in zip(sites, labels)]
+        pages = {i: {"section": sites[i].section, "heading": labels[i], "wires": ["AP"],
+                     "lines": ["Lyon opened the tramway extension downtown.",
+                               "Passengers filled the first train.", "Families gathered to celebrate."]}
+                 for i in (0, 1)}
+        self.assertEqual(d.read_matches(pages), ([(0, 1)], {}))
+        self.assertFalse(d.third_accounts(leads, pages, set(pages), d.overlaps(labels, pages)))
+        for page in pages.values():
+            page["lines"].extend(["Lyon commuters regain access to the riverside.",
+                                  "Housing shortages are a national concern."])
+        candidates = d.overlaps(labels, pages)
+        self.assertEqual(d.third_accounts(leads, pages, set(pages), candidates), [(0, 2)])
+        self.assertNotIn((0, 3), candidates)
+        self.assertNotIn((1, 3), candidates)
+        self.assertEqual(d.read_matches(pages), ([(0, 1)], {}))
+        sites[2].stopped = True
+        self.assertFalse(d.third_accounts(leads, pages, set(pages), candidates))
+
+    def test_discovery_reaches_local_account_from_wire_pair_within_read_cap(self):
+        labels = ["Lyon opens tramway extension", "New tramway opens in Lyon",
+                  "Lyon commuters regain riverside access"]
+        sites = {d.urlsplit(url).hostname: i for i, url in enumerate(FIXED_SECTIONS[:3])}
+        def fixture(host, path, robots=False):
+            if robots:
+                return ""
+            i = sites[host]
+            if path == d.urlsplit(FIXED_SECTIONS[i]).path:
+                return (f'<article class="teaser"><a href="/article/confirmed-story" '
+                        f'aria-label="{labels[i]}">Read more</a></article>')
+            if path != "/article/confirmed-story":
+                raise AssertionError("unexpected request")
+            html = f'<head>{META}</head><main><article><h1>{labels[i]}</h1>'
+            if i < 2:
+                return html + """
+                    <p>Lyon opened the tramway extension downtown on Saturday, the Associated Press reported.</p>
+                    <p>The first service started when the mayor arrived at the depot.</p>
+                    <p>Families gathered to celebrate the inauguration of the tracks.</p>
+                    <p>Lyon commuters regain access to the riverside following construction.</p>
+                    </article></main>"""
+            return html + """
+                <p>Commuters in Lyon can reach the riverside again as a tramway extension opened on Saturday.</p>
+                <p>Passengers travelling to the market have access to a stop beside the pedestrian crossing.
+                Three platforms allow easy connections to suburban buses.</p></article></main>"""
+        with (patch.object(d.r, "get", side_effect=fixture) as get, patch.object(d.time, "sleep"),
+              patch.object(d, "MAX_ARTICLES", 3)):
+            report = d.discover({**REQUEST, "sections": FIXED_SECTIONS[:3]})
+        self.assertEqual(get.call_count, 9)  # Three robots, indexes and articles.
+        self.assertEqual(report["checked"], 3)
+        self.assertEqual([row["wires"] for row in report["pages"]], [["AP"], ["AP"], []])
+        _, partners = d.read_matches(dict(enumerate(report["pages"])))
+        self.assertEqual(partners[0], {2})
+        self.assertEqual(partners[1], {2})
 
     def test_syndicated_headlines_do_not_monopolize_the_first_reads(self):
         labels = ["London plans riverside regeneration scheme",
