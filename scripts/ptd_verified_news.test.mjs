@@ -2,6 +2,7 @@ import {test} from 'node:test';import assert from 'node:assert/strict';import {m
 // Keep fixtures deterministic even inside a live compact publishing slot.
 delete process.env.PTD_NEWS_COMPACT;
 import './ptd_service.test.mjs';
+import './ptd_pair_rank.test.mjs';
 // Existing tests use the exact-URL hosted review path, with offline technical page fixtures.
 const generate=(root,now,ask=searchAPI)=>runPipeline(root,now,ask,getReport);
 const now=Date.parse('2026-12-19T18:00:00Z'),a='https://www.bbc.com/news/fixture-library',b='https://www.france24.com/en/fixture-library';
@@ -1839,4 +1840,49 @@ test('a quota error masked by a generic code is a hard stop, even with Retry-Aft
   await assert.rejects(publish(root(t),now,ask,currentReport),
     e=>/quota unavailable/.test(e.message)&&!e.message.includes('secret upstream'));
   assert.equal(calls,1);
+});
+
+test('compact drafting keeps dated reporting in Spanish and Portuguese and a direct account in context',async()=>{
+  const report=sampleReport(14);
+  report.pairs=Array.from({length:7},(_,n)=>[n*2,n*2+1]);
+  const dateLines=['La ceremonia de apertura se celebró el 19 de diciembre en el edificio del barrio.',
+    'O evento de abertura ocorreu no sábado, com a presença dos vizinhos do bairro.'];
+  const direct=['Testigos dijeron a los periodistas que se abrieron las puertas antes del mediodía.',
+    'Testemunhas disseram aos repórteres que a entrada ficou aberta ao público.'];
+  for(const [i,p] of report.pages.entries()){
+    p.lines=[p.lines[0].padEnd(300,'x'),
+      ('More background on the library building and its design. ').repeat(8),
+      ('An earlier announcement included a timeline of the project. ').repeat(7),
+      dateLines[i%2],direct[i%2]];
+  }
+  const pool=await preflight({items:[]},now,()=>report,{},false,null,false,true);
+  assert(pool.cards.length>=10);
+  assert(pool.cards.flatMap(p=>p.passages).map(x=>x.text).join('').length<=12000);
+  for(const card of pool.cards){
+    const text=card.passages.map(p=>p.text);
+    assert(text.some(t=>dateLines.includes(t)));
+    assert(text.some(t=>direct.includes(t)));
+  }
+});
+
+test('a further account of one event reaches the writer ahead of unrelated reports sharing a place',async()=>{
+  const report=sampleReport(15),stats={};
+  report.pairs=[[0,1],[0,2],...Array.from({length:6},(_,i)=>[3+2*i,4+2*i])];
+  const strong=[
+    ['Weston approves a tram extension','The local council approved a tram extension to the northern district of Weston on Saturday.'],
+    ['Council gives Weston tram line the go-ahead','On Saturday the Weston council authorized the extension of the tram service to the northern district.'],
+    ['Approval for the northern Weston tram line','Our reporters saw Weston lawmakers vote on Saturday to approve a tram extension in the northern district.']
+  ];
+  for(const [i,p] of report.pages.entries()){
+    const [heading,lead]=strong[i]||(i%2?
+      ['Weston mayor signs rail agreement','The mayor of Weston signed a rail agreement on Saturday in the crowded central plaza.']:
+      ['Weston mayor rejects rail proposal','In the crowded central plaza on Saturday, the Weston mayor rejected the rail proposal.']);
+    p.heading=heading;
+    p.lines=[lead.padEnd(460,'x'),('Other points in document '+i+'. ').padEnd(428,'y')];
+  }
+  const pool=await preflight({items:[]},now,()=>report,stats,false,null,false,true);
+  assert.equal(stats.matched,2);
+  assert.deepEqual(new Set(pool.cards.slice(0,3).map(p=>p.heading)),new Set(strong.map(([h])=>h)));
+  assert.equal(pool.pairs.slice(0,2).flat().filter(p=>p==='P1').length,2);
+  assert(pool.pairs.length>2);
 });

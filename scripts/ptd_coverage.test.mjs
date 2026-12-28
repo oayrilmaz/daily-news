@@ -62,3 +62,35 @@ test('a second chance in the same eight hours uses different regional sections',
   const denied=specialists(start,false,gaps,[],url=>new URL(url).hostname!=='guardian.ng');
   assert(!denied.some(url=>new URL(url).hostname==='guardian.ng'));
 });
+
+test('a weak topic match cannot take a reserved slot from another subject or an event match',()=>{
+  const make=(n,rank)=>({pages:[{url:'health'+n,section:'https://www.healthline.com/health-news'},
+    {url:'other'+n,section:'https://medicalxpress.com/health-news/'}],words:new Set(['clinic','health','nurse']),rank});
+  const a=make(1,-8),b=make(2,3);
+  const ranked=prioritizeGaps([a,b],{missing_topics:['Health']});
+  assert.equal(ranked[0].pages,b.pages);
+  assert.equal(ranked[0].reserved,true);
+  assert.equal(ranked[1],a);
+});
+
+test('corresponding world and national desks run together while specialists rotate',()=>{
+  const start=Date.parse('2026-12-26T00:00:00Z'),gaps=progress([],start);
+  const energy=new Set(),beats=new Set();
+  const global='https://globalnews.ca/world/';
+  for(let i=0;i<18;i++){
+    const at=start+i*14400000;
+    const desks=specialists(at,!!(i%2),gaps,[global],()=>true);
+    assert.equal(new Set(desks.map(u=>new URL(u).hostname)).size,64);
+    assert(desks.includes('https://www.rte.ie/news/world/'));
+    for(const url of desks)if(deskInfo.get(url).topic==='Energy & power')energy.add(url);
+    for(const [path,section] of [['india-news','national'],['world-news','international']]){
+      if(!desks.includes('https://www.hindustantimes.com/'+path))continue;
+      beats.add(path);
+      assert(desks.includes('https://www.thehansindia.com/news/'+section));
+    }
+  }
+  assert.equal(beats.size,2);
+  assert.equal(energy.size,6);
+  const blocked=specialists(start,false,gaps,[global],u=>!u.includes('www.rte.ie'));
+  assert(!blocked.some(u=>u.includes('www.rte.ie')));
+});
