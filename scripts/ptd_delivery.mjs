@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
 import {isOriginal,edition} from './ptd_original.mjs';
-import {TARGET,editionDay as day,progress} from './ptd_coverage.mjs';
+import {TARGET,MAX_EDITION,editionDay as day,progress} from './ptd_coverage.mjs';
 import {page} from './ptd_verified_news.mjs';
 
 const origin='https://ptdtoday.com',file='data/ptd-ai-news.json';
@@ -24,7 +24,7 @@ const valid=feed=>feed?.version===1&&feed.public_only===true&&feed.edition===edi
 export function addedStories(before,after){
   if(!valid(before)||!valid(after))throw Error('Invalid local edition.');
   const count=after.items.length-before.items.length;
-  if(count<1||count>TARGET||!isDeepStrictEqual(after.items.slice(count),before.items))
+  if(count<1||count>MAX_EDITION||!isDeepStrictEqual(after.items.slice(count),before.items))
     throw Error('Expected an append-only edition with new story IDs.');
   return after.items.slice(0,count);
 }
@@ -88,10 +88,13 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
     const result=await confirm(expected,current?{delays:[0,5000,10000]}:{});
     const note='Verified '+result.verified+(current?' existing':' publication-day')+
       ' article page(s) and exact feed records on ptdtoday.com. '+
-      result.today+' reviewed article(s) dated '+result.date+' Eastern in the public feed. '+
+      result.today+' detailed reviewed article(s) dated '+result.date+' Eastern in the public feed. '+
       result.remaining+' still needed for '+TARGET+'. Missing topics: '+(result.missingTopics.join(', ')||'none')+
       '. Missing regions: '+(result.missingRegions.join(', ')||'none')+'.';
-    if(!current&&result.remaining)console.log('::warning title=PTD Today below daily goal::'+note);
+    if(!current&&result.remaining){
+      console.log('::error title=PTD Today below daily goal::'+note);
+      process.exitCode=1;
+    }
     console.log(note);
     if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,note+'\n');
   }catch{

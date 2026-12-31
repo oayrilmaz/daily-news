@@ -431,10 +431,32 @@ function closeReader(focus=false){if(!openPanel)return;forgetStory();const {pane
    const y=scrollY; all=newsRows; render(true);scrollTo(0,y);
    if(focus)[...document.querySelectorAll('.ptd-headline')].find(a=>a.href===anchor.href)?.focus({preventScroll:true});
  });}
+// Earlier AI briefs and full articles share the same public feed and permalinks.
+function isArticle(item){
+  return item?.type==='ai_news'&&item.paragraphs?.length>=4&&
+    typeof item.why_it_matters==='string'&&item.why_it_matters.trim()!==''&&
+    item.paragraphs.every(p=>p.text.trim())&&
+    item.paragraphs.reduce((n,p)=>n+p.text.trim().split(/\s+/).length,0)>=180;
+}
+function newsLabel(item){
+  return W.isBrief(item)?'World brief':isArticle(item)?'AI News':'AI brief';
+}
+function renderArticle(panel,item){
+  const world=W.isBrief(item);
+  const stamp=new Date(W.time(item)).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
+  panel.append(el('p','ptd-byline','PTD Today · '+(world?'As of ':'')+stamp),
+    el('p','ptd-note','Event on '+nice(item.event_date)+' · '+item.place));
+  // The first paragraph is also the feed summary. Show it exactly once.
+  for(const p of item.paragraphs)panel.append(el('p','',p.text));
+  if(item.why_it_matters)panel.append(el('h3','','Why it matters'),el('p','',item.why_it_matters));
+  const disclosure=world?'AI-written world brief based on multiple sources.':
+    'AI-written '+(isArticle(item)?'article':'brief')+'. Facts checked against independent accounts by automated review.';
+  panel.append(el('p','ptd-note',disclosure));
+}
 async function openEntry(x,row,a){
  if(openPanel?.anchor===a){closeReader(true);return;}closeReader();
  const panel=el('section','ptd-inline-reader');panel.tabIndex=-1;panel.setAttribute('aria-label',x.title);row.after(panel);openPanel={panel,anchor:a};document.body.classList.add('ptd-reading-inline');a.setAttribute('aria-expanded','true');panel.append(button('Close ×',()=>closeReader(true),'ptd-btn ptd-inline-close'));
- panel.append(el('p','ptd-kicker',x.moment?x.moment.label:x.history?activityLabels[x.kind]:(x.kind==='video'?'VIDEOS':W.isBrief(x.item)?'WORLD BRIEF':'AI NEWS')+(x.subjects?.[0]?' · '+x.subjects[0]:'')),el('h2','',x.title));
+ panel.append(el('p','ptd-kicker',x.moment?x.moment.label:x.history?activityLabels[x.kind]:(x.kind==='video'?'VIDEOS':newsLabel(x.item).toUpperCase())+(x.subjects?.[0]?' · '+x.subjects[0]:'')),el('h2','',x.title));
  const item=x.item||editions.byRef.get(x.history?.ref)?.item||[...newsRows,...videoRows].find(v=>v.url===x.url)?.item;
  const current=()=>openPanel?.panel===panel&&panel.isConnected;
  requestAnimationFrame(()=>{if(current())reveal(panel);});
@@ -452,14 +474,14 @@ async function openEntry(x,row,a){
  if(x.history&&x.kind==='search'){panel.append(button('Search news again',()=>{setLane('news');filters.query=x.title;render();}));return;}
  if(!item){panel.append(el('p','ptd-note','This publication is not in the current edition. It may have been retired.'));return;}
  if(item.channel){panel.append(el('p','ptd-byline',item.channel+' · YouTube · '+item.category));const host=el('div');panel.append(host);window.PTDVideo.mount(host,item);}
- else{panel.append(el('p','ptd-byline','PTD Today · '+(W.isBrief(item)?'As of ':'')+new Date(W.time(item)).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})),el('p','ptd-note','Event on '+nice(item.event_date)+' · '+item.place));for(const p of item.paragraphs||[])panel.append(el('p','',p.text));if(item.why_it_matters)panel.append(el('h3','','Why it matters'),el('p','',item.why_it_matters));panel.append(el('p','ptd-note',W.isBrief(item)?'AI-written world brief based on multiple sources.':'AI-written brief. Facts checked against independent accounts by automated review.'));}
+ else renderArticle(panel,item);
  readerActions(panel,item);
  void H?.record(item.channel?'video':'article',item.share,item.title,item.category,item.countries);
  panel.focus({preventScroll:true});
 }
 function makeHeadline(x,i){
  const r=el('div','ptd-row'+(i%2?' right':''));const a=el('a','ptd-headline');a.href=x.url;a.setAttribute('aria-expanded','false');
- const label=x.moment?x.moment.label:x.item?.archived?editions.labels[x.item.kind]+(x.item.kind==='desk'?'':' · '+x.item.topic):x.history?activityLabels[x.kind]:(x.kind==='video'?'Video · '+x.subjects[0]:(W.isBrief(x.item)?'World brief · ':'AI News · ')+x.subjects[0]);
+ const label=x.moment?x.moment.label:x.item?.archived?editions.labels[x.item.kind]+(x.item.kind==='desk'?'':' · '+x.item.topic):x.history?activityLabels[x.kind]:(x.kind==='video'?'Video':newsLabel(x.item))+' · '+x.subjects[0];
  const detail=x.moment?[clock.format(x.timestamp)]:x.item?.archived?[filters.day?clock.format(x.timestamp):nice(x.day)]:W.isBrief(x.item)?[x.item.place]:[x.history?'Private':x.item?.channel||'PTD Today',clock.format(x.timestamp)];const meta=el('small');meta.append(el('span','ptd-kind',label),document.createTextNode(' · '+detail.join(' · ')));a.append(el('strong','',x.title),meta);r.append(a);
  a.addEventListener('click',e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();void openEntry(x,r,a);});
  if(x.history)r.append(button('Remove',async()=>{try{await H.change({action:'delete',id:x.history.id});await loadHistory();}catch(e){historyError=e.message;showHistoryTools();}},'ptd-history-delete'));
@@ -669,9 +691,11 @@ function render(keep=false){
   const reach=new Set(current.map(x=>x.regions[0]).filter(Boolean)).size;
   const savedToday=front?active.filter(x=>x.day===today&&x.item.archived).length:0;
   const briefs=current.filter(x=>W.isBrief(x.item)).length;
-  const auto=current.length-briefs;
+  const articles=current.filter(x=>isArticle(x.item)).length;
+  const short=current.length-briefs-articles;
   const updated=current.length?Math.max(...current.map(x=>x.timestamp)):0;
-  const summary=front&&current.length ? [!worldFailed&&auto&&auto+' AI News',
+  const summary=front&&current.length ? [!worldFailed&&articles&&articles+(articles===1?' AI News article':' AI News articles'),
+    !worldFailed&&short&&short+(short===1?' AI brief':' AI briefs'),
     briefs&&briefs+(briefs===1?' World Brief':' World Briefs'),reach>1&&reach+' regions',
     savedToday&&savedToday+' archived',updated&&'Updated '+clock.format(updated)].filter(Boolean).join(' · ') : '';
   const status=[lane==='mine'&&!reading&&M.token()&&!signInNeeded&&(!isFiltered||historyBusy)?

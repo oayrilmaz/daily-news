@@ -5,12 +5,19 @@ import {isOriginal} from './ptd_original.mjs';
 const {subjects,regions,byCode}=globalThis.PTDCatalog;
 const clock=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',dateStyle:'short'});
 export const editionDay=time=>clock.format(new Date(time));
-export const TARGET=12;
+export const TARGET=10;
+export const MAX_EDITION=12;
+export function detailed(item){
+  return Array.isArray(item?.paragraphs)&&item.paragraphs.length>=4&&
+    item.paragraphs.every(p=>typeof p?.text==='string'&&p.text.trim())&&
+    item.paragraphs.reduce((n,p)=>n+p.text.trim().split(/\s+/u).length,0)>=180&&
+    typeof item.why_it_matters==='string'&&!!item.why_it_matters.trim();
+}
 
-export function progress(items,now){
+export function progress(items,now,{includeBriefs=false}={}){
   const day=editionDay(now),ids=new Set(),topics=new Set(),places=new Set();
   for(const item of items){
-    if(!isOriginal(item)||ids.has(item.id)||!Number.isFinite(Date.parse(item.published_at))||
+    if(!isOriginal(item)||(!includeBriefs&&!detailed(item))||ids.has(item.id)||!Number.isFinite(Date.parse(item.published_at))||
        Date.parse(item.published_at)>now||editionDay(item.published_at)!==day)continue;
     ids.add(item.id);
     topics.add(item.category);

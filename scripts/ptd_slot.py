@@ -1,15 +1,19 @@
-"""Budget one writer/reviewer pair per scheduled scan and recover partial days."""
+"""Allow one scheduled edition per Eastern date and verify its article count."""
 import datetime as dt
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from zoneinfo import ZoneInfo
 
 UTC = dt.timezone.utc
 EASTERN = ZoneInfo("America/New_York")
-TARGET = 12
+TARGET = 10
+# Allow for delayed runners and 23/25-hour days. These hints can reduce
+# packet size or skip unchanged declined pairs, never grant another run.
+MORNING_LOOKBACK = dt.timedelta(hours=30)
 
 
 def instant(value):
@@ -19,12 +23,24 @@ def instant(value):
     return stamp
 
 
+def detailed(row):
+    """Older briefs remain readable but cannot satisfy the morning target."""
+    paragraphs = row.get("paragraphs")
+    why = row.get("why_it_matters")
+    if not isinstance(why, str) or not why.strip() or not isinstance(paragraphs, list) or len(paragraphs) < 4:
+        return False
+    if not all(isinstance(p, dict) and isinstance(p.get("text"), str) and p["text"].strip()
+               for p in paragraphs):
+        return False
+    return sum(len(p["text"].split()) for p in paragraphs) >= 180
+
+
 def daily_items(items, now):
     day = now.astimezone(EASTERN).date()
     return {row["id"]: row for row in items if
                 row.get("type") == "ai_news" and row.get("publisher") == "PTD Today" and
                 row.get("visibility") == "public" and row.get("edition") == "ptd_original_v1" and
-                row.get("evidence") == "source_review_v2" and
+                row.get("evidence") == "source_review_v2" and detailed(row) and
                 instant(row["published_at"]) <= now and
                 instant(row["published_at"]).astimezone(EASTERN).date() == day}
 
@@ -47,8 +63,8 @@ def previous_edition(rows, run_id, now, items):
     return end.astimezone(EASTERN).date(), count
 
 
-def choose(rows, run_id, now, *, count, attempt=1, missing_topics=False):
-    """Six cron opportunities. Each consumes at most two requests, even on error.
+def choose(rows, run_id, now, *, count, attempt=1):
+    """The first scheduled run on main owns the Eastern publication date.
 
     GitHub may deliver two triggers together, several hours late, or out of
     order. Count earlier triggers, including interrupted ones, without relying
@@ -57,22 +73,17 @@ def choose(rows, run_id, now, *, count, attempt=1, missing_topics=False):
     """
     if not rows or len(rows) > 100 or len({r["id"] for r in rows}) != len(rows):
         raise ValueError("Missing or ambiguous run history")
-    utc = now.astimezone(UTC)
-    start = utc.replace(hour=utc.hour // 8 * 8, minute=0, second=0, microsecond=0)
+    start = now.astimezone(EASTERN).replace(hour=0, minute=0, second=0, microsecond=0)
     current = next((r for r in rows if r["id"] == run_id), None)
     if current is None or current.get("run_attempt") != attempt:
         raise ValueError("Scheduled attempt is not yet listed")
     if attempt != 1 or current["event"] != "schedule" or current["head_branch"] != "main":
         return None
-    if not start <= instant(current["created_at"]) <= utc or count >= 24:
+    if not start <= instant(current["created_at"]) <= now or count >= TARGET:
         return None
     earlier = [r for r in rows if r["id"] < run_id and r["event"] == "schedule"
                and r["head_branch"] == "main" and instant(r["created_at"]) >= start]
-    if not earlier:
-        return "primary"
-    if len(earlier) == 1 and (count < TARGET or missing_topics):
-        return "retry"
-    return None
+    return None if earlier else "primary"
 
 
 def scheduled_history(api, run_id):
@@ -99,14 +110,14 @@ _production = re.compile(rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z) ##\[group\]Ru
 _service = re.compile(rb"(\S+) (?:##\[error\])?(Drafting|Source review) (HTTP [45][0-9]{2}\.|completed using direct evidence\.)")
 
 
-def held_pairs(api, rows, run_id, now, *, request=None, service=None):
+def held_pairs(api, rows, run_id, now, *, request=None, service=None, lookback=dt.timedelta(hours=18)):
     """Collect opaque pair IDs and an optional packet size hint. This never grants a publishing slot."""
     def read(path):
         return subprocess.check_output(["gh", "api", "--allow-escape-sequences", api + path],
                                        stderr=subprocess.DEVNULL, timeout=6)
     get = request or read
     found = set()
-    recent = now - dt.timedelta(hours=18)
+    recent = now - lookback
     previous = []
     for r in rows:
         try:
@@ -158,21 +169,38 @@ def held_pairs(api, rows, run_id, now, *, request=None, service=None):
     return sorted(found)[:384]
 
 
+def verify_count(items, now):
+    """The delivery check handles public pages. Fail partial editions even on a no-op."""
+    day = now.astimezone(EASTERN).date().isoformat()
+    if os.environ.get("PTD_NEWS_SLOT") != day:
+        raise SystemExit("Eastern publication date changed before verification.")
+    count = daily_count(items, now)
+    note = f"{day} Eastern. {count}/{TARGET} detailed source-reviewed articles in main."
+    if count < TARGET:
+        note += f" Shortfall of {TARGET-count}."
+    print(note)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+        print(note, file=f)
+    if count < TARGET:
+        print("::error title=PTD Today below daily goal::" + note)
+        raise SystemExit(1)
+
+
 def main():
-    mode = "manual"
-    now = dt.datetime.now(UTC)
     rows = None
     scheduled = os.environ["GITHUB_EVENT_NAME"] == "schedule"
-    if scheduled or os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
-        api = f'repos/{os.environ["GITHUB_REPOSITORY"]}/actions'
-        run_id = int(os.environ["GITHUB_RUN_ID"])
-        try:
-            rows = scheduled_history(api, run_id)
-        except RuntimeError:
-            if scheduled:
-                raise
-            print("Pair history unavailable for this manual scan.")
-        now = dt.datetime.now(UTC)
+    if not scheduled and os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch":
+        raise SystemExit("Expected the morning schedule or a manual dispatch.")
+    api = f'repos/{os.environ["GITHUB_REPOSITORY"]}/actions'
+    run_id = int(os.environ["GITHUB_RUN_ID"])
+    try:
+        rows = scheduled_history(api, run_id)
+    except RuntimeError:
+        if scheduled:
+            raise
+        print("Pair history unavailable for this manual scan.")
+    now = dt.datetime.now(UTC)
+    day = now.astimezone(EASTERN).date()
     feed = json.loads(Path("data/ptd-ai-news.json").read_text(encoding="utf-8"))
     today = daily_items(feed["items"], now)
     count = len(today)
@@ -180,13 +208,14 @@ def main():
     # An unclassified item should never fill a missing beat.
     topics = {row["category"] for row in today.values()} - {"Other news"}
     if scheduled:
-        mode = choose(rows, run_id, now, count=count, attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
-                      missing_topics=len(topics) < 14)
+        mode = choose(rows, run_id, now, count=count, attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
+    else:
+        mode = "manual" if count < TARGET else None
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
         print("publish=" + str(bool(mode)).lower(), file=f)
-    if mode and rows is not None:
+    if mode:
         service = []
-        held = held_pairs(api, rows, run_id, now, service=service)
+        held = held_pairs(api, rows or [], run_id, now, service=service, lookback=MORNING_LOOKBACK)
         print(f"Loaded {len(held)} recently held source pairs for this scan.")
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
             if service[:1] == ["small"]:
@@ -194,11 +223,10 @@ def main():
                 print("PTD_NEWS_COMPACT=1", file=f)
             if held:
                 print("PTD_HELD_PAIRS=" + ",".join(held), file=f)
+            print(f"PTD_NEWS_SLOT={day}", file=f)
             if scheduled:
-                print("PTD_NEWS_PRIMARY=1" if mode == "primary" else "PTD_NEWS_BACKUP=1", file=f)
-                print("PTD_NEWS_SLOT=" + str(int(now.timestamp()) // 28800), file=f)
-    day = now.astimezone(EASTERN).date()
-    note = (f"{day} Eastern. {count}/{TARGET} reviewed original articles in main. "
+                print("PTD_NEWS_PRIMARY=1", file=f)
+    note = (f"{day} Eastern. {count}/{TARGET} detailed source-reviewed articles in main. "
             f"{max(0,TARGET-count)} still needed. {len(topics)} named topics covered. ")
     note += (f"Running {mode}." if mode else "Skipping a completed, duplicate or expired slot. No AI call.")
     print(note)
@@ -206,7 +234,7 @@ def main():
         closed = previous_edition(rows, run_id, now, feed["items"]) if scheduled else None
         if closed:
             date, total = closed
-            message = f"{date} Eastern closed with {total}/{TARGET} reviewed original articles in main."
+            message = f"{date} Eastern closed with {total}/{TARGET} detailed source-reviewed articles in main."
             if total < TARGET:
                 message += f" Shortfall of {TARGET-total}."
                 print("::warning title=PTD Today missed daily goal::" + message)
@@ -220,4 +248,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--verify-count"]:
+        data = json.loads(Path("data/ptd-ai-news.json").read_text(encoding="utf-8"))
+        verify_count(data["items"], dt.datetime.now(UTC))
+    elif len(sys.argv) == 1:
+        main()
+    else:
+        raise SystemExit("Usage: ptd_slot.py [--verify-count]")

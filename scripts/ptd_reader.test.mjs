@@ -19,6 +19,30 @@ const example=JSON.parse(read('data/ptd-world-20261222.json')).items[0];
 const nextArticle=JSON.parse(read('data/'+globalThis.PTDWorld.editions[0].file)).items[0];
 const archive=JSON.parse(read('data/ptd-editions-v1.json')).items;
 const archived=archive.find(row=>row[2]==='scenario');
+test('Opening an article shows every paragraph once, then its impact, and distinguishes older briefs',async()=>{
+  const script=read('assets/ptd-timeline.js');
+  const reader=script.slice(script.indexOf('function isArticle('),script.indexOf('function makeHeadline('));
+  const open=runInNewContext(reader+'\nopenEntry',{
+    W:globalThis.PTDWorld,nice:day=>day,H:null,openPanel:null,
+    document:{body:{classList:{add(){}}}},requestAnimationFrame(){},closeReader(){},readerActions(){},button:()=>({}),
+    el:(tag,cls,text)=>({tag,cls,text,children:[],append(...nodes){this.children.push(...nodes);},setAttribute(){},focus(){}})
+  });
+  const earlier=JSON.parse(read('data/ptd-ai-news.json')).items.find(x=>x.paragraphs.length===1);
+  const paragraphs=['Lead','Details','Background','Outcome'].map(topic=>({text:topic+' '+('article fixture '.repeat(22)).trim()}));
+  const detailed={...earlier,summary:paragraphs[0].text,paragraphs,why_it_matters:'The verified effect for local residents.'};
+  const short={...detailed,paragraphs:[...paragraphs.slice(0,3),{text:paragraphs[3].text.replace(/ fixture$/,'')}]};
+  const three={...detailed,paragraphs:[...paragraphs.slice(0,2),{text:paragraphs[2].text+' '+paragraphs[3].text}]};
+  for(const [item,label,disclosure] of [[detailed,'AI NEWS','AI-written article.'],[earlier,'AI BRIEF','AI-written brief.'],
+      [short,'AI BRIEF','AI-written brief.'],[three,'AI BRIEF','AI-written brief.'],[{...detailed,why_it_matters:''},'AI BRIEF','AI-written brief.'],
+      [example,'WORLD BRIEF','AI-written world brief based on multiple sources.']]){
+    let panel;
+    await open({item,title:item.title,kind:'article',subjects:[item.category]},{after(node){panel=node;}},{setAttribute(){}});
+    assert.equal(panel.children.find(n=>n.cls==='ptd-kicker').text,label+' · '+item.category);
+    const body=panel.children.filter(n=>!n.cls&&['p','h3'].includes(n.tag)).map(n=>n.text);
+    assert.deepEqual(body,[...item.paragraphs.map(p=>p.text),...(item.why_it_matters?['Why it matters',item.why_it_matters]:[])]);
+    assert.ok(panel.children.at(-1).text.startsWith(disclosure));
+  }
+});
 test('Public story keys, archive integrity, bounded private prompts and no implicit submission',async t=>{
   const url=S.link(example);
   assert.equal(url,'/cosmos-next.html?ptd=ask&story=brief-'+example.id);

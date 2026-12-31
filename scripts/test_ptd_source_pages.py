@@ -248,6 +248,48 @@ def scenario(blocked=False):
 
 
 class MatcherTests(unittest.TestCase):
+    def test_eyewitness_opening_can_introduce_same_event_in_second_paragraph(self):
+        left = {"section":"one", "heading":"Lisbon opens riverside tramway extension",
+                "lines":["Lisbon opened a riverside tramway extension near the harbour on Tuesday."]}
+        right = {"section":"two", "heading":"Commuters celebrate a shorter trip",
+                 "lines":["Our reporters interviewed commuters on the platform.",
+                          "The riverside tramway extension in Lisbon opened near the harbour on Tuesday."]}
+        self.assertEqual(d.event_pairs([left, right]), [(0, 1)])
+        self.assertEqual(d.event_pairs([right, left]), [(0, 1)])
+        other = {**right, "lines":[right["lines"][0], "The mayor of Lisbon visited the harbour."]}
+        self.assertFalse(d.event_pairs([left, other]))
+        # The matching facts must occur together early, not in unrelated background.
+        later = {**right, "lines":[right["lines"][0], "Bus drivers protested wages.", right["lines"][1]]}
+        self.assertFalse(d.event_pairs([left, later]))
+
+    def test_copied_opening_keeps_search_for_another_publisher_open(self):
+        text = "The board in Lisbon opened a riverside tramway extension for passengers on Tuesday morning."
+        first = {"section":"one", "heading":"Lisbon opens riverside tramway", "lines":[text]}
+        second = {"section":"two", "heading":"New tramway extension in Lisbon", "lines":[text]}
+        self.assertEqual(d.read_matches({0:first, 1:second}), ([(0, 1)], {}))
+        second["lines"] = ["Passengers in Lisbon boarded trains on the riverside tramway extension on Tuesday."]
+        self.assertEqual(d.read_matches({0:first, 1:second})[1], {0:{1}, 1:{0}})
+        original = {**first, "section":"https://apnews.com/world-news"}
+        credited = {**second, "section":FIXED_SECTIONS[2], "wires":["AP"]}
+        self.assertEqual(d.read_matches({0:original, 1:credited}), ([(0, 1)], {}))
+
+    def test_follow_up_leads_prioritize_distinct_reports_without_reusing_hosts_or_titles(self):
+        page = {"section":FIXED_SECTIONS[0], "heading":"Lisbon opens riverside tramway",
+                "lines":["Lisbon opened a riverside tramway extension near the harbour."]}
+        direct = {"section":FIXED_SECTIONS[1], "heading":"Bristol opens downtown library",
+                  "lines":["Our reporters saw Bristol open a downtown library expansion by the river."]}
+        sites = [d.Publisher(url, REQUEST["domains"], 0) for url in FIXED_SECTIONS]
+        labels = ["Lisbon launches riverside tramway extension", "Bristol expands downtown library",
+                  "Passengers board Lisbon riverside tramway", "Bristol welcomes downtown library",
+                  page["heading"], "Lisbon mayor asks Bristol about a stadium"]
+        leads = [(sites[i], "", label) for i, label in zip([0, 1, 2, 3, 3, 2], labels)]
+        hints = d.follow_up_index([page, direct])
+        self.assertEqual(d.follow_up_seeds(leads, hints), [3, 2])
+        self.assertEqual(d.follow_up_seeds(leads, {}), [])
+        for previous in ([page]*145, [{**page, "lines":["x"*651]}], [{**page, "lines":[]}]):
+            with self.assertRaises(ValueError):
+                d.follow_up_index(previous)
+
     def test_same_action_in_different_verb_forms_needs_a_shared_subject(self):
         a = {"section":"one", "heading":"Lisbon suspends ferry crossings",
              "lines":["Lisbon suspended ferry traffic when fog covered the harbour."]}
@@ -352,6 +394,37 @@ class MatcherTests(unittest.TestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_previous_opening_can_trigger_only_a_fresh_permitted_website_read(self):
+        hint = {"section":FIXED_SECTIONS[3], "heading":"Lyon celebrates the opening of its library",
+                "lines":["Families attended the opening of a new library and reading room in Lyon."]}
+        path = "/article/fixture-library"
+        def collect(previous, deny=False, excluded=()):
+            calls = []
+            def fetch(host, address, robots=False):
+                calls.append((host, address))
+                if robots:
+                    return "User-agent: *\nDisallow: /article/" if deny else ""
+                if address == "/sports":
+                    return f'<a href="{path}">Lyon library introduces a reading room for families</a>'
+                if address == path:
+                    return PAGE.replace(URL, "https://"+host+path)
+                return "<main>No related stories here</main>"
+            with patch.object(d.r, "get", side_effect=fetch), patch.object(d.time, "sleep"):
+                result = d.discover({**REQUEST, "sections":FIXED_SECTIONS[:2], "previous":previous,
+                                     "exclude_keys":excluded})
+            self.assertFalse(any(host == "www.arabnews.com" for host, _ in calls))
+            self.assertFalse(result["pairs"])
+            return result, [p for _, p in calls if p == path]
+        report, reads = collect([hint])
+        self.assertEqual(reads, [path])
+        self.assertEqual(report["checked"], 1)
+        self.assertEqual(len(report["pages"]), 1)
+        self.assertNotIn(hint["lines"][0], str(report))
+        self.assertEqual(d.event_pairs([hint, *report["pages"]]), [(0, 1)])
+        self.assertFalse(collect([])[1])
+        self.assertFalse(collect([hint], deny=True)[1])
+        self.assertFalse(collect([hint], excluded=report["attempted_keys"])[1])
+
     def test_dated_issuer_page_finds_reporting_with_an_unrelated_title(self):
         feed = "https://www.federalreserve.gov/feeds/press_all.xml"
         release = "/newsevents/pressreleases/other20261219a.htm"

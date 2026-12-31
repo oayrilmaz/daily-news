@@ -11,6 +11,9 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from ptd_slot import held_pairs, instant
 
 EASTERN = ZoneInfo("America/New_York")
+# With one Eastern morning edition, the overnight analysis run can arrive
+# over 18 hours later in summer. Keep the last day of service evidence only.
+SERVICE_WINDOW = dt.timedelta(hours=24)
 
 
 def available(api, rows, now, run_id, *, read=held_pairs):
@@ -18,14 +21,14 @@ def available(api, rows, now, run_id, *, read=held_pairs):
     # as a health check. Empty but successful reviews count as working access.
     recent = [r for r in rows if r["head_branch"] == "main" and
               r["event"] in ("schedule","workflow_dispatch") and
-              now - dt.timedelta(hours=18) <= instant(r["created_at"]) <= now]
+              now - SERVICE_WINDOW <= instant(r["created_at"]) <= now]
     if not recent or any(r["status"] != "completed" for r in recent):
         return False
     latest = max(recent, key=lambda r:r["id"])
     if latest.get("run_attempt") != 1:
         return False
     signals = []
-    read(api, [latest], run_id, now, service=signals)
+    read(api, [latest], run_id, now, service=signals, lookback=SERVICE_WINDOW)
     return signals == ["normal"]
 
 
