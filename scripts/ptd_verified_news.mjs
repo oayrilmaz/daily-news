@@ -1097,11 +1097,18 @@ function httpFailure(stage,response,data){
   throw error;
 }
 
-export function productionRequests(wait=sleep,beforeSend=()=>{},allowance=4){
+export function productionRequests(wait=sleep,beforeSend=()=>{},allowance=4,clock=Date.now){
   if(![2,4,MORNING_REQUESTS].includes(allowance))stop('Invalid editorial request budget.');
-  let retried=false,remaining=allowance;
-  const send=(...args)=>{
+  let retried=false,remaining=allowance,nextWriter=0;
+  const send=async (...args)=>{
     if(!remaining)stop('Editorial request limit reached.');
+    // Avoid stacking a whole day's packets into one minute. Keep a writer
+    // and its independent reviewer together. Recheck the clock after waiting.
+    if(allowance===MORNING_REQUESTS&&args[3]==='ptd_write_from_sources'){
+      const delay=nextWriter-clock();
+      if(delay>0)await wait(delay);
+      nextWriter=clock()+61000;
+    }
     beforeSend(...args);
     remaining--;
     return searchAPI(...args);
@@ -1468,6 +1475,9 @@ export async function runEdition({root=ROOT,clock=Date.now,collect=discoverPages
       // A transport, quota or review failure ends all further requests.
       // Never include the affected batch or discard earlier verified work.
       if(!prepared||!(error instanceof NewsStop))throw error;
+      // Keep the final HTTP status visible to the existing health reader
+      // even if an earlier approved batch will still be published.
+      console.log(error.message);
       console.log('::warning title=PTD Today stopped after prior approvals::'+error.message);
       break;
     }
@@ -1685,7 +1695,9 @@ async function publishEdition(root,now,provider,stats={},history=null){
     stop(message);
   }
 
-  const prepared={added:[...added,...pending],prior,day,runs,limit};
+  // Higher-ranked packets were evaluated first. Keep their leads above
+  // subsequent batches when assigning a common publication timestamp.
+  const prepared={added:history?.detailed?[...pending,...added]:[...added,...pending],prior,day,runs,limit};
   return history?prepared:writeEdition(root,prepared);
 }
 

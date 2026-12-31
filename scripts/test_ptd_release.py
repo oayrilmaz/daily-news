@@ -208,7 +208,7 @@ def check_slots():
     import os
     import tempfile
     from unittest.mock import patch
-    from ptd_slot import main as schedule, scheduled_history, previous_edition, held_pairs, verify_count
+    from ptd_slot import main as schedule, scheduled_history, previous_edition, held_pairs, verify_count, MORNING_LOOKBACK
     # Only accept real receipts inside a completed research step, never
     # prefixed test output, another run's jobs, expired history or raw text.
     key='e'*64
@@ -250,6 +250,10 @@ def check_slots():
     assert not held_pairs('example',[optional,{**first,'created_at':'invalid'}],200,now,request=recorded)
     assert held_pairs('example',[{**first,'head_branch':'test'}],200,now,request=recorded)==[]
     assert held_pairs('example',[first],200,now+dt.timedelta(days=1),request=recorded)==[]
+    assert held_pairs('example',[first],200,now+dt.timedelta(days=1),request=recorded,
+                      lookback=MORNING_LOOKBACK)==['a'*64,key]
+    assert not held_pairs('example',[first],200,now+dt.timedelta(hours=28),request=recorded,
+                          lookback=MORNING_LOOKBACK)
     assert held_pairs('example',[first],200,now,request=lambda _:b'bad job')==[]
     job['run_id']=300
     assert held_pairs('example',[first],200,now,request=recorded)==[]

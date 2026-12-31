@@ -1759,6 +1759,44 @@ test('one scheduled job has a hard request ceiling, even when every pair is held
   assert.throws(()=>productionRequests(()=>{},()=>{},13),/Invalid editorial/);
 });
 
+test('scheduled packets are paced, retain their independent review and stop at twelve actual requests',async t=>{
+  let tick=now,calls=0,guards=0;
+  const waits=[];
+  mockApi(t,()=>{
+    calls++;
+    tick+=2000;
+    return completed({},[]);
+  });
+  const send=productionRequests(ms=>{waits.push(ms);tick+=ms;},()=>guards++,12,()=>tick);
+  for(let i=0;i<6;i++){
+    await send('fixture',{pages:[]},{},'ptd_write_from_sources');
+    await send('fixture',{drafts:[]},{},'ptd_review_from_sources');
+  }
+  await assert.rejects(send('fixture',{pages:[]},{},'ptd_write_from_sources'),/limit reached/);
+  assert.equal(send.remaining(),0);
+  assert.equal(calls,12);
+  assert.equal(guards,12);
+  assert.deepEqual(waits,Array(5).fill(57000));
+});
+
+test('a later quota stop preserves earlier detailed articles and never calls another writer',async t=>{
+  const dir=root(t);let calls=0;
+  mockApi(t,body=>{
+    calls++;
+    if(calls>2)return Response.json({error:{code:'insufficient_quota'}},{status:429});
+    const input=JSON.parse(body.input[1].content);
+    if(input.drafts)return completed({reviews:input.drafts.map(approveSections)},[]);
+    const entries=Object.entries(input.candidate_pairs);
+    return completed({decisions:Object.fromEntries(entries.map(([k],i)=>[k,i?'different_event':'drafted'])),
+      stories:[longForm(0,entries[0][1])]},[]);
+  });
+  const result=await runEdition({root:dir,clock:()=>now,scheduled:true,
+    ask:productionRequests(()=>{},()=>{},12),collect:req=>req.exclude_keys.length?emptyScan():evidenceSet(req,24)});
+  assert.equal(calls,3);
+  assert.equal(result.added.length,1);
+  assert.equal(progress(JSON.parse(readFileSync(join(dir,'data/ptd-ai-news.json'))).items,now).remaining,9);
+});
+
 test('an explicit service restriction stops a scheduled edition before a second writer can start',async t=>{
   const dir=root(t);let calls=0;
   mockApi(t,()=>{

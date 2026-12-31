@@ -11,6 +11,9 @@ from zoneinfo import ZoneInfo
 UTC = dt.timezone.utc
 EASTERN = ZoneInfo("America/New_York")
 TARGET = 10
+# Allow for delayed runners and 23/25-hour days. These hints can reduce
+# packet size or skip unchanged declined pairs, never grant another run.
+MORNING_LOOKBACK = dt.timedelta(hours=30)
 
 
 def instant(value):
@@ -212,7 +215,7 @@ def main():
         print("publish=" + str(bool(mode)).lower(), file=f)
     if mode:
         service = []
-        held = held_pairs(api, rows or [], run_id, now, service=service)
+        held = held_pairs(api, rows or [], run_id, now, service=service, lookback=MORNING_LOOKBACK)
         print(f"Loaded {len(held)} recently held source pairs for this scan.")
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
             if service[:1] == ["small"]:
