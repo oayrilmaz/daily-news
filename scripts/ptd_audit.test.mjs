@@ -64,10 +64,21 @@ test('zero usable sources and a YouTube interruption preserve both previous feed
 
 import {verifyDelivery,addedStories,confirm} from './ptd_delivery.mjs';
 
+// Extend the old summary-only fixture without changing its public identity.
+function fullArticle(item){
+  const paragraphs=[
+    item.summary+' The reading room occupies the ground floor of the former municipal office. A separate entrance on the square gives visitors access to the library in the evening, after the other departments in the building close for the day.',
+    'Staff moved the local history collection into a smaller room beside the entrance. Visitors can consult maps and property records there by appointment. The main hall has tables for individual study and a separate section for groups working on projects together.',
+    'The first group of students arrived when the doors opened on Monday morning. They used the desks by the windows while librarians demonstrated the catalogue and showed new members how to reserve a computer or check out a book.',
+    'Before the move, residents collected reserved books from a temporary counter at the town hall. That counter closed on Friday. The library transferred all outstanding reservations to the new building and extended the collection deadline for those books by one week. The room opens at nine each morning from Monday to Saturday. On Tuesdays and Thursdays the doors remain open until eight in the evening.'
+  ].map(text=>({text}));
+  return {...item,summary:paragraphs[0].text,paragraphs,why_it_matters:'Residents can now collect books and use a study desk outside normal office hours twice a week.'};
+}
+
 test('a successful commit requires new unmodified records and every new article to be publicly readable',async t=>{
   const {news,n}=example(t);
   n.published_at='2026-12-24T17:00:00.000Z';
-  const later={...n,id:'c'.repeat(24),share:'/ai-news/'+'c'.repeat(24)+'.html',published_at:'2026-12-25T00:20:00.000Z'};
+  const later=fullArticle({...n,id:'c'.repeat(24),share:'/ai-news/'+'c'.repeat(24)+'.html',published_at:'2026-12-25T00:20:00.000Z'});
   const feed={...news,items:[later,n]};
   assert.deepEqual(addedStories(news,feed),[later]);
   assert.throws(()=>addedStories(news,news));
@@ -96,18 +107,21 @@ test('stale public responses permit bounded read-only retries without treating a
     return JSON.stringify(news);
   }});
   assert.equal(result.verified,1);
+  assert.equal(result.today,0);
+  assert.equal(result.remaining,10);
   assert.deepEqual(waits,[10,20]);
   await assert.rejects(confirm([n],{read:()=>'<private>',delays:[0]}),
     e=>/Public confirmation failed/.test(e.message)&&!e.message.includes('private'));
 });
 
-test('every same-day row must be approved locally and every corresponding page must work',async t=>{
+test('all same-day pages must match and only ten full articles satisfy the daily goal',async t=>{
   const {news,n,now}=example(t);
   const items=Array.from({length:12},(_,i)=>{
     const id=i.toString(16).padStart(24,'0');
     const summary='The community centre in district '+i+' opened a public reading room.';
-    return {...n,id,share:'/ai-news/'+id+'.html',title:'District '+i+' opens a new reading room',
+    const item={...n,id,share:'/ai-news/'+id+'.html',title:'District '+i+' opens a new reading room',
       summary,paragraphs:[{text:summary}]};
+    return i<10?fullArticle(item):item;
   });
   const paths=new Set();
   const read=path=>{
@@ -119,9 +133,16 @@ test('every same-day row must be approved locally and every corresponding page m
   await assert.rejects(verifyDelivery([...items,items[0]],{read,now}),/Invalid expected/);
   await assert.rejects(verifyDelivery(items.map((x,i)=>i===8?{...x,title:'Different local title'}:x),{read,now}),/missing/);
   await assert.rejects(verifyDelivery(items,{read:path=>path===items[11].share?'':read(path),now}),/article does not match/);
+  // A valid permalink, title and lead are insufficient if the body was truncated.
+  const truncated=article(items[9]).replace(items[9].paragraphs.at(-1).text,'');
+  await assert.rejects(verifyDelivery(items,{read:path=>path===items[9].share?truncated:read(path),now}),/article does not match/);
+  const partial=items.slice(1);
+  const below=await verifyDelivery(partial,{now,read:path=>path==='/data/ptd-ai-news.json'?
+    JSON.stringify({...news,items:partial}):read(path)});
+  assert.equal(below.verified,11);assert.equal(below.today,9);assert.equal(below.remaining,1);
   paths.clear();
   const result=await verifyDelivery(items,{read,now});
-  assert.equal(result.today,12);assert.equal(result.remaining,0);
+  assert.equal(result.today,10);assert.equal(result.remaining,0);
   assert.equal(result.verified,12);assert.equal(paths.size,12);
 });
 

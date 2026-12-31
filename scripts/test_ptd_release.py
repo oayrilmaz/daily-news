@@ -148,6 +148,10 @@ def check_editions(root):
 
 
 def check_slots():
+    workflow=(ROOT/'.github/workflows/ptd-world-news.yml').read_text(encoding='utf-8')
+    assert workflow.count('cron:')==1 and "- cron: '17 7 * * *'" in workflow
+    assert "timezone: 'America/New_York'" in workflow and 'workflow_dispatch:' in workflow
+    assert workflow.index('ptd_delivery.mjs --new') < workflow.index('ptd_slot.py --verify-count')
     now=dt.datetime(2026,12,21,12,17,tzinfo=UTC)
     def row(n,hour,state='completed'):
         return dict(id=n,event='schedule',status=state,head_branch='main',run_attempt=1,
@@ -155,18 +159,19 @@ def check_slots():
     current=row(200,12,'in_progress')
     first=row(100,8)
     for status in ('success','failure','timed_out','cancelled','skipped',None):
-        for n in (0,1,3,11):
-            assert choose([current,{**first,'conclusion':status}],200,now,count=n)=='retry'
-        assert not choose([current,{**first,'conclusion':status}],200,now,count=12)
-    assert choose([current,first],200,now,count=12,missing_topics=True)=='retry'
-    assert choose([current,row(70,7)],200,now,count=0)=='primary'
+        for n in (0,1,3,9,10):
+            assert not choose([current,{**first,'conclusion':status}],200,now,count=n)
+    assert not choose([current,row(70,5)],200,now,count=0)
+    assert choose([current,row(70,4)],200,now,count=0)=='primary'
     assert choose([current,row(220,12,'queued')],200,now,count=1)=='primary'
     assert choose([current,{**first,'head_branch':'test'}],200,now,count=0)=='primary'
     assert choose([current,{**first,'event':'workflow_dispatch'}],200,now,count=0)=='primary'
-    assert choose([current],200,now,count=12)=='primary'
+    assert choose([current],200,now,count=9)=='primary'
+    assert not choose([current],200,now,count=10)
     assert not choose([current],200,now,count=24)
     assert not choose([current,row(150,10),first],200,now,count=1)
-    assert not choose([current],200,now.replace(hour=16),count=1)
+    assert choose([current],200,now.replace(hour=16),count=1)=='primary'
+    assert not choose([current],200,now.replace(day=22,hour=5),count=1)
     assert not choose([current],200,now.replace(hour=11),count=1)
     assert not choose([{**current,'run_attempt':2}],200,now,count=1,attempt=2)
     for rows in [[],[first],[current,current],[{**current,'run_attempt':2}]]:
@@ -176,7 +181,10 @@ def check_slots():
             pass
         else:
             raise AssertionError("Ambiguous run history failed open")
+    def paragraphs(*sizes):
+        return [{'text':' '.join(f'word{i}-{j}' for j in range(n))} for i,n in enumerate(sizes)]
     base=dict(id="one",published_at="2026-12-21T05:00:00Z",publisher="PTD Today",
+              paragraphs=paragraphs(45,45,45,45),why_it_matters='A documented consequence for residents.',
               edition="ptd_original_v1",evidence="source_review_v2",type="ai_news",visibility="public")
     assert daily_count([base,base,{**base,'id':'early','published_at':'2026-12-21T04:59:59Z'},
         {**base,'id':'future','published_at':'2026-12-21T13:00:00Z'},
@@ -184,15 +192,23 @@ def check_slots():
         {**base,'id':'held','evidence':'not_reviewed'}],now)==1
     assert daily_count([base],now.replace(day=22,hour=4))==1
     assert daily_count([base],now.replace(day=22,hour=5))==0
+    for short in [dict(paragraphs=paragraphs(50)),dict(paragraphs=paragraphs(90,90,90)),
+                  dict(paragraphs=paragraphs(45,45,45,44)),dict(paragraphs=paragraphs(60,60,60,0)),
+                  dict(paragraphs=None),dict(why_it_matters='  '),dict(why_it_matters=None)]:
+        assert daily_count([{**base,**short}],now)==0
+    assert daily_count([{**base,'paragraphs':paragraphs(40,40,40,40,40)}],now)==1
     for month,day,hour in [(3,8,5),(3,9,4),(11,1,4),(11,2,5)]:
         midnight=dt.datetime(2026,month,day,hour,tzinfo=UTC)
         stamps=[(midnight+dt.timedelta(seconds=i)).isoformat() for i in (-1,0)]
         assert daily_count([{**base,'id':t,'published_at':t} for t in stamps],midnight)==1
+        run={**current,'created_at':(midnight+dt.timedelta(hours=7)).isoformat()}
+        for t,expected in zip(stamps,['primary',None]):
+            assert choose([run,{**first,'created_at':t}],200,midnight+dt.timedelta(hours=8),count=0)==expected
 
     import os
     import tempfile
     from unittest.mock import patch
-    from ptd_slot import main as schedule, scheduled_history, previous_edition, held_pairs
+    from ptd_slot import main as schedule, scheduled_history, previous_edition, held_pairs, verify_count
     # Only accept real receipts inside a completed research step, never
     # prefixed test output, another run's jobs, expired history or raw text.
     key='e'*64
@@ -263,11 +279,13 @@ def check_slots():
              'GITHUB_OUTPUT':str(path/'output'),'GITHUB_STEP_SUMMARY':str(path/'summary')}
         with patch.dict(os.environ,env), patch('ptd_slot.scheduled_history',return_value=[first,current]), \
              patch('ptd_slot.held_pairs',return_value=[key]), \
-             patch('ptd_slot.choose',side_effect=['retry',None,None]), \
-             patch('ptd_slot.daily_items',side_effect=[{i:{'category':'Sports'} for i in range(n)} for n in (1,11,12)]), \
+             patch('ptd_slot.choose',side_effect=['primary',None,None]), \
+             patch('ptd_slot.previous_edition',return_value=None), \
+             patch('ptd_slot.daily_items',side_effect=[{i:{'category':'Sports'} for i in range(n)} for n in (1,9,10)]), \
              patch('ptd_slot.print',side_effect=lambda *a,**k: print(*a,**k) if 'file' in k else None) as logs:
             schedule()
-            assert 'PTD_NEWS_BACKUP=1' in (path/'env').read_text()
+            assert 'PTD_NEWS_PRIMARY=1' in (path/'env').read_text()
+            assert re.search(r'^PTD_NEWS_SLOT=\d{4}-\d{2}-\d{2}$',(path/'env').read_text(),re.M)
             assert 'PTD_HELD_PAIRS='+key in (path/'env').read_text()
             try:
                 schedule()
@@ -278,20 +296,46 @@ def check_slots():
             assert any(str(c.args[0]).startswith('::error ') for c in logs.call_args_list)
             schedule()
             assert (path/'output').read_text().splitlines()==['publish=true','publish=false','publish=false']
-            assert '11 still needed' in (path/'summary').read_text()
+            assert '9 still needed' in (path/'summary').read_text()
+        # A manual dispatch can finish a partial edition even without pair history.
+        manual={**env,'GITHUB_EVENT_NAME':'workflow_dispatch','GITHUB_ENV':str(path/'manual')}
+        with patch.dict(os.environ,manual), patch('ptd_slot.scheduled_history',side_effect=RuntimeError()), \
+             patch('ptd_slot.print',side_effect=lambda *a,**k: print(*a,**k) if 'file' in k else None), \
+             patch('ptd_slot.daily_items',side_effect=[{},{i:{'category':'Health'} for i in range(10)}]):
+            schedule()
+            schedule()
+            assert (path/'output').read_text().splitlines()[-2:]==['publish=true','publish=false']
+            assert (path/'manual').read_text().startswith('PTD_NEWS_SLOT=')
+            assert 'PTD_NEWS_PRIMARY' not in (path/'manual').read_text()
+        # Do not declare a partial edition successful just because all its pages arrived.
+        with patch.dict(os.environ,{**env,'PTD_NEWS_SLOT':'2026-12-21'}), \
+             patch('ptd_slot.print',side_effect=lambda *a,**k: print(*a,**k) if 'file' in k else None) as logs:
+            stories=[{**base,'id':str(n)} for n in range(10)]
+            for rows,clock in [(stories[:9]+[stories[0],{**base,'paragraphs':paragraphs(60)}],now),
+                               (stories,now+dt.timedelta(days=1))]:
+                try:
+                    verify_count(rows,clock)
+                except SystemExit as exc:
+                    assert exc.code
+                else:
+                    raise AssertionError('Incorrectly verified a short or expired edition')
+            verify_count(stories,now)
+            assert any(str(c.args[0]).startswith('::error ') for c in logs.call_args_list)
+            assert '9/10 detailed' in (path/'summary').read_text()
+            assert '10/10 detailed' in (path/'summary').read_text()
         # A short prior day raises a warning without cancelling today's work.
         with patch.dict(os.environ,env), patch('ptd_slot.scheduled_history',return_value=[current]), \
              patch('ptd_slot.choose',return_value='primary'), \
-             patch('ptd_slot.previous_edition',side_effect=[(dt.date(2026,12,20),1),(dt.date(2026,12,21),12)]), \
+             patch('ptd_slot.previous_edition',side_effect=[(dt.date(2026,12,20),1),(dt.date(2026,12,21),10)]), \
              patch('ptd_slot.print',side_effect=lambda *a,**k: print(*a,**k) if 'file' in k else None) as logs:
             schedule()
             schedule()
             assert (path/'output').read_text().splitlines()[-2:]==['publish=true','publish=true']
             warnings=[str(c.args[0]) for c in logs.call_args_list if str(c.args[0]).startswith('::warning ')]
-            assert len(warnings)==1 and '1/12' in warnings[0] and 'Shortfall of 11' in warnings[0]
+            assert len(warnings)==1 and '1/10' in warnings[0] and 'Shortfall of 9' in warnings[0]
             summary=(path/'summary').read_text()
-            assert '2026-12-20 Eastern closed with 1/12' in summary and 'Shortfall of 11' in summary
-            assert '2026-12-21 Eastern closed with 12/12' in summary
+            assert '2026-12-20 Eastern closed with 1/10' in summary and 'Shortfall of 9' in summary
+            assert '2026-12-21 Eastern closed with 10/10' in summary
     print('Scheduled window and daily target checks passed.')
 
 

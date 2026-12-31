@@ -105,6 +105,72 @@ def specific(terms):
 # place. Keep separate addresses by different speakers out of the same pair.
 OCCASIONS = tokens("Christmas Easter Thanksgiving Ramadan Passover Diwali Hanukkah")
 
+# These clues can prioritize a follow-up read. They never certify the
+# independence, timing or accuracy of either account.
+DIRECT = re.compile(r"\b(?:reporters?|correspondents?|journalists?|we|our team) "
+                    r"(?:(?:at the scene|on site) )?(?:observed|witnessed|interviewed|saw|attended|spoke to)"
+                    r"\b|\bwitnesses (?:told|interviewed by)\b", re.I)
+
+
+def follow_up_index(previous):
+    """Index the previous scan's openers, never its URLs as fetch targets."""
+    if not isinstance(previous, list) or len(previous) > 144:
+        raise ValueError("Invalid prior scan")
+    index = defaultdict(list)
+    for i, page in enumerate(previous):
+        heading, lines = page["heading"], page["lines"]
+        if (not isinstance(heading, str) or not 1 <= len(heading) <= 300 or
+                not isinstance(lines, list) or len(lines) != 1 or
+                not isinstance(lines[0], str) or not 1 <= len(lines[0]) <= 650):
+            raise ValueError("Invalid prior evidence hint")
+        # This host is used for exclusion only. It is never added to the
+        # read allowlist, which is determined solely by the current scan.
+        section = urlsplit(page["section"])
+        if section.scheme != "https" or not section.hostname:
+            raise ValueError("Invalid prior section")
+        host = section.hostname.removeprefix("www.")
+        head = specific(tokens(heading))
+        body = specific(tokens(lines[0]))
+        subject = specific(tokens(" ".join(w for w in lines[0].split() if w.islower()))) - ACTIONS - OCCASIONS
+        if subject:
+            observed = bool(DIRECT.search(lines[0]))
+            for term in head & body:
+                index[term].append((i, host, head, body, subject, observed))
+    return index
+
+
+def follow_up_seeds(leads, index):
+    """Find fresh reporting on previously read events within the read cap.
+
+    A link must already be present in a current index. Look for three terms
+    from the prior article's opening, with both a headline anchor and a
+    detail beyond names. Each earlier article can prompt just one read.
+    """
+    if not index:
+        return []
+    matches = []
+    for j, (site, _, label) in enumerate(leads):
+        words = specific(tokens(label))
+        visited = set()
+        for term in words:
+            for i, host, head, body, subject, observed in index.get(term, ()):
+                if i in visited or host == site.host.removeprefix("www.") or words == head:
+                    continue
+                visited.add(i)
+                shared = words & body
+                if len(shared) < 3 or not shared & subject:
+                    continue
+                score = len(shared) + len(shared & head) + len(shared & subject) + 2 * observed
+                matches.append((-score, i, j))
+    selected, used = [], set()
+    for _, i, j in sorted(matches):
+        if i not in used and j not in selected:
+            selected.append(j)
+            used.add(i)
+            if len(selected) == 24:
+                break
+    return selected
+
 
 def address(base, href, hosts):
     if (not href or len(href) > 1500 or href.startswith("//") or
@@ -355,6 +421,13 @@ def event_pairs(rows):
         if (names and names <= OCCASIONS and
                 (na & (ha | la)) - OCCASIONS and (nb & (hb | lb)) - OCCASIONS):
             continue
+        # Some local accounts open with an eyewitness or consequence before
+        # identifying the event in paragraph two. A match there must include
+        # a shared named subject and several concrete details in BOTH openers.
+        early = wa[0] & wb[0]
+        if (len(early) >= 5 and early & names and early & anchors and
+                len(early - names - ACTIONS - OCCASIONS) >= 2):
+            focus |= early
         if (len(common) < 3 or not focus or not anchors or
                 (not names and len(common) < 5)):
             continue
@@ -398,11 +471,25 @@ def read_matches(pages):
     indexes = list(pages)
     matches = [(indexes[a], indexes[b]) for a, b in event_pairs(list(pages.values()))]
     partners = defaultdict(set)
+    # Retain candidates for third-account discovery, but keep looking when
+    # matching text is likely a repeat of one dispatch or announcement.
+    opening, credits = {}, {}
+    agencies = {"apnews.com": "AP", "reuters.com": "Reuters", "aa.com.tr": "Anadolu",
+                "en.yna.co.kr": "Yonhap"}
+    for i, row in pages.items():
+        words = re.findall(r"\w+", " ".join(row["lines"][:2]).casefold())
+        opening[i] = {tuple(words[n:n+12]) for n in range(len(words)-11)}
+        host = (urlsplit(row["section"]).hostname or "").removeprefix("www.")
+        credits[i] = set(row.get("wires", []))
+        if host in agencies:
+            credits[i].add(agencies[host])
     for a, b in matches:
         left, right = pages[a], pages[b]
-        if set(left.get("wires", [])) & set(right.get("wires", [])):
+        if not credits[a].isdisjoint(credits[b]):
             continue
         if left["heading"].casefold() == right["heading"].casefold():
+            continue
+        if not opening[a].isdisjoint(opening[b]):
             continue
         if left.get("date") and right.get("date"):
             gap = dt.date.fromisoformat(left["date"]) - dt.date.fromisoformat(right["date"])
@@ -654,6 +741,7 @@ def discover(request):
     if len(desks) > 64 or len(desk_hosts) > 64:
         raise ValueError("Invalid specialist batch")
     sections, hosts = sections + desks, hosts + desk_hosts
+    previous = follow_up_index(request.get("previous", []))
     budget = 144 if desks else MAX_ARTICLES
     deadline = time.monotonic() + HORIZON
     sites = [Publisher(url, hosts, deadline) for url in sections]
@@ -675,6 +763,7 @@ def discover(request):
         labels = [label for _, _, label in leads]
         candidates = overlaps(labels)
         seeds = issuer_seeds(leads) + newsroom_seeds(leads, candidates)
+        follow_ups = follow_up_seeds(leads, previous)
         # Try an assortment of publishers. Later waves reuse good pages and
         # seek alternatives if an outlet was inaccessible on the first wave.
         while len(checked) < budget and time.monotonic() < deadline:
@@ -682,7 +771,9 @@ def discover(request):
             # Reserve a few reads for outlets without an obvious headline match.
             # A follow-up can use the verified text to find a matching story
             # on a different index even if the original labels had no overlap.
-            for i in seeds:
+            # Up to four focused cross-scan reads per wave. A hint cannot
+            # authorise a URL, override a stop or supply a result or pair.
+            for i in follow_ups + seeds:
                 site = leads[i][0]
                 if (i not in checked and site not in wave and not site.stopped and
                         site.requests < PER_HOST and len(checked) + len(wave) < budget):
