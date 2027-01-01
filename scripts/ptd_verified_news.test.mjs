@@ -1432,7 +1432,7 @@ test('every production mode checks readable pairs before spending anything',asyn
     await assert.rejects(runEdition({...options,root:dir,clock:()=>now,collect,
       ask:()=>{calls++;throw Error('unexpected request');},onUnused:()=>unused.push(true)}),/No usable pair/);
     assert.equal(calls,0);
-    assert.equal(attempts.length,options.scheduled?6:2);
+    assert.equal(attempts.length,options.preview?2:6);
     assert.deepEqual(attempts[0],sectionsFor(now,!!options.backup));
     assert.equal(unused.length,0);
     assert(!existsSync(join(dir,'data')));
@@ -1521,6 +1521,7 @@ test('the second scan can complete an unseen first-scan article without refetchi
   const dir=root(t),calls=[];
   let turn=0;
   const collect=req=>{
+    if(turn>=2)return emptyScan();
     const p=currentReport().pages[turn++];
     p.section=req.sections.find(s=>new URL(s).host===new URL(p.url).host);
     assert(req.sections.includes(p.section));
