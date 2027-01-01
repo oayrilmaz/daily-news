@@ -1,5 +1,6 @@
 """Allow one scheduled edition per Eastern date and verify its article count."""
 import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -35,12 +36,23 @@ def detailed(row):
     return sum(len(p["text"].split()) for p in paragraphs) >= 180
 
 
+def reviewed_article(row):
+    if row.get('evidence') == 'source_review_v2':
+        return True
+    if row.get('evidence') != 'desk_review_v1':
+        return False
+    manifest = Path(__file__).with_name('ptd_desk_reviews.json')
+    reviews = json.loads(manifest.read_text(encoding='utf-8'))
+    raw = json.dumps(row, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return reviews.get(row.get('id')) == hashlib.sha256(raw).hexdigest()
+
+
 def daily_items(items, now):
     day = now.astimezone(EASTERN).date()
     return {row["id"]: row for row in items if
                 row.get("type") == "ai_news" and row.get("publisher") == "PTD Today" and
                 row.get("visibility") == "public" and row.get("edition") == "ptd_original_v1" and
-                row.get("evidence") == "source_review_v2" and detailed(row) and
+                reviewed_article(row) and detailed(row) and
                 instant(row["published_at"]) <= now and
                 instant(row["published_at"]).astimezone(EASTERN).date() == day}
 

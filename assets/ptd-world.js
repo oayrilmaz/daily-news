@@ -57,7 +57,7 @@
   const time = v => Date.parse(isBrief(v) ? v.as_of : v.published_at);
   function accepts(v, brief, now) {
     return !!v && (brief ? v.type==='world_brief' && v.as_of===brief.asOf && !('evidence' in v) :
-      v.type === 'ai_news' && v.edition === 'ptd_original_v1' && v.evidence === 'source_review_v2') &&
+      v.type === 'ai_news' && v.edition === 'ptd_original_v1' && ['source_review_v2','desk_review_v1'].includes(v.evidence)) &&
       v.visibility === 'public' && v.publisher === 'PTD Today' && /^[0-9a-f]{24}$/.test(v.id) &&
       v.share === '/ai-news/'+v.id+'.html' && !('url' in v || 'sources' in v || 'channel' in v) &&
       typeof v.title === 'string' && v.title.trim() && typeof v.place === 'string' &&

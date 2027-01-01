@@ -29,7 +29,7 @@ const activityLabels={article:'Article opened',video:'Video opened',question:'AI
 function aiNews(x){
   const deskItem=W.isBrief(x);
   if(!deskItem&&(!x || x.edition!=='ptd_original_v1' || x.publisher!=='PTD Today' ||
-     x.type!=='ai_news' || x.visibility!=='public' || x.evidence!=='source_review_v2' ||
+     x.type!=='ai_news' || x.visibility!=='public' || !['source_review_v2','desk_review_v1'].includes(x.evidence) || (x.evidence==='desk_review_v1'&&!isArticle(x)) ||
      !/^[a-f0-9]{24}$/.test(x.id) || x.share!=='/ai-news/'+x.id+'.html' ||
      x.sources!==undefined || x.url!==undefined || !subjects.includes(x.category) ||
      !Array.isArray(x.countries)||!x.countries.every(c=>byCode.has(c))))return null;
@@ -450,6 +450,7 @@ function renderArticle(panel,item){
   for(const p of item.paragraphs)panel.append(el('p','',p.text));
   if(item.why_it_matters)panel.append(el('h3','','Why it matters'),el('p','',item.why_it_matters));
   const disclosure=world?'AI-written world brief based on multiple sources.':
+    item.evidence==='desk_review_v1'?'AI-written article. A separate AI editor checked each section against independent sources.':
     'AI-written '+(isArticle(item)?'article':'brief')+'. Facts checked against independent accounts by automated review.';
   panel.append(el('p','ptd-note',disclosure));
 }
