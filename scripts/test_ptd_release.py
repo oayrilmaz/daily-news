@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
-from ptd_slot import choose, daily_count, UTC, dt
+from ptd_slot import choose, daily_count, UTC, dt, reviewed_article, detailed
 
 
 DESK_EDITIONS = {
@@ -56,7 +56,11 @@ def check_policy(root):
         assert re.fullmatch('/ai-news/[a-f0-9]{24}\\.html',path) and path not in pages
         pages.add(path)
         assert x['id']==path.split('/')[-1][:-5] and x['publisher']=='PTD Today'
-        assert x['visibility']=='public' and x['edition']==data['edition'] and x['evidence']=='source_review_v2'
+        assert x['visibility']=='public' and x['edition']==data['edition'] and reviewed_article(x)
+        if x['evidence']=='desk_review_v1':
+            assert detailed(x) and len(x['paragraphs'])==4 and len(x['why_it_matters'])>=80
+            assert 'A separate AI editor checked each section' in (root/path[1:]).read_text(encoding='utf-8')
+            assert not reviewed_article({**x,'title':x['title']+' changed'})
         article=(root/path[1:]).read_text(encoding='utf-8')
         assert not re.search(r'(?i)ptd-cite|ptd-sources|#source-|<iframe|<video|\b(?:reuters|associated press|al jazeera|bloomberg|youtube|stack exchange|cnbc|cnn|bbc)\b',article)
         assert ('https://ptdtoday.com'+path) in article
@@ -208,7 +212,7 @@ def check_slots():
     assert daily_count([base,base,{**base,'id':'early','published_at':'2026-12-21T04:59:59Z'},
         {**base,'id':'future','published_at':'2026-12-21T13:00:00Z'},
         {**base,'id':'brief','type':'world_brief'},{**base,'id':'video','type':'video'},
-        {**base,'id':'held','evidence':'not_reviewed'}],now)==1
+        {**base,'id':'unverified','evidence':'desk_review_v1'},{**base,'id':'held','evidence':'not_reviewed'}],now)==1
     assert daily_count([base],now.replace(day=22,hour=4))==1
     assert daily_count([base],now.replace(day=22,hour=5))==0
     for short in [dict(paragraphs=paragraphs(50)),dict(paragraphs=paragraphs(90,90,90)),

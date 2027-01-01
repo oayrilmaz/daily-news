@@ -152,7 +152,7 @@ test('new and previous editions retain their publication times and survive an un
   invalid='';
   assert.deepEqual(await W.read(true,at),todayRows);
   for(const file of ['index.html','cosmos-next.html'])
-    assert.match(readFileSync(root+file,'utf8'),/ptd-world\.js\?v=8/);
+    assert.match(readFileSync(root+file,'utf8'),/ptd-world\.js\?v=9/);
 });
 
 test('December 23 briefing keeps the reviewed articles and both older editions accessible',async t=>{
@@ -322,4 +322,19 @@ test('December 26 edition keeps December 25 event dates distinct from publicatio
   assert.deepEqual(await W.read(true,at-600000),[...dec23,...todayRows,...rows]);
   const mix=W.merge(JSON.parse(readFileSync(root+'/data/ptd-ai-news.json','utf8')).items.filter(n=>W.time(n)<=at),allRows);
   assert(edition.every(x=>mix.some(n=>n.share===x.share)));
+});
+
+test('Full desk articles retain the exact separately reviewed text and load on the timeline',async t=>{
+  const {isOriginal}=await import('./ptd_original.mjs');
+  const feed=JSON.parse(readFileSync(root+'/data/ptd-ai-news.json','utf8'));
+  const desk=feed.items.filter(x=>x.evidence==='desk_review_v1');
+  assert.ok(desk.length);
+  for(const article of desk){
+    assert.ok(isOriginal(article));
+    assert.equal(isOriginal({...article,title:article.title+' changed'}),false);
+    assert.equal(isOriginal({...article,why_it_matters:''}),false);
+  }
+  t.mock.method(globalThis,'fetch',async path=>new Response(readFileSync(root+path,'utf8')));
+  const now=Math.max(...feed.items.map(W.time))+1000;
+  assert.deepEqual(await W.read(false,now),feed.items);
 });

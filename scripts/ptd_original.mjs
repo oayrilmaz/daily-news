@@ -1,6 +1,7 @@
 // The writer and the independent reviewer still see the numbered primary
 // evidence. Nothing from a publisher record belongs in an edition's JSON.
 import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 export const edition='ptd_original_v1';
 export const sourceKey=url=>createHash('sha256').update(url).digest('hex');
 
@@ -58,9 +59,19 @@ export function publicItem(v){
 }
 const fields=['id','share','title','summary','event_date','place','category','countries','paragraphs',
               'why_it_matters','published_at','publisher','type','visibility','evidence','edition'];
+// Separate desk sign-off from the API publisher. A desk label alone never
+// authorizes an article. Pin its exact reviewed text and publication metadata.
+const deskRecords=JSON.parse(readFileSync(new URL('./ptd_desk_reviews.json',import.meta.url),'utf8'));
+function approvedDeskArticle(v){
+  return v.evidence==='desk_review_v1' && deskRecords[v.id]===sourceKey(JSON.stringify(v)) &&
+    Array.isArray(v.paragraphs) && v.paragraphs.length===4 &&
+    v.paragraphs.every(p=>typeof p?.text==='string'&&p.text.trim().split(/\s+/).length>=22) &&
+    v.paragraphs.reduce((n,p)=>n+p.text.trim().split(/\s+/).length,0)>=180 &&
+    typeof v.why_it_matters==='string'&&v.why_it_matters.trim().length>=80;
+}
 export function isOriginal(v){
   return v?.edition===edition && v.type==='ai_news' && v.visibility==='public' && v.publisher==='PTD Today' &&
-    v.evidence==='source_review_v2' && Object.keys(v).length===fields.length && fields.every(k=>Object.hasOwn(v,k)) &&
+    (v.evidence==='source_review_v2'||approvedDeskArticle(v)) && Object.keys(v).length===fields.length && fields.every(k=>Object.hasOwn(v,k)) &&
     /^[a-f0-9]{24}$/.test(v.id) && v.share==='/ai-news/'+v.id+'.html' &&
     ['title','place','why_it_matters','category','published_at','event_date'].every(k=>typeof v[k]==='string') &&
     /^\d{4}-\d\d-\d\d$/.test(v.event_date) && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v.published_at) &&
