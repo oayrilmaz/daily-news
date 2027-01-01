@@ -48,6 +48,18 @@ other still such took very were whose would should told week earlier later recen
 almost least through between across including without because according along despite until again
 and the for are its but""".split())
 
+# Regional desks often prepend the same local date and attribution to
+# unrelated events. Ignore these in the index, not in the original passages.
+STOP.update("""este esta estos estas desde para como segun entre sobre tras hasta pero donde
+durante luego antes despues tambien mientras fueron dijo anos lunes martes miercoles jueves
+viernes sabado domingo enero febrero marzo abril mayo junio julio agosto septiembre octubre
+noviembre diciembre ontem hoje pela pelo pelas pelos segundo tambem feira janeiro fevereiro
+marco maio junho julho setembro outubro novembro dezembro""".split())
+
+# Short subjects matter on specialist desks. Do not admit every short word,
+# bare quantity or calendar year as a distinctive event anchor.
+SHORT_SUBJECTS = frozenset("aid oil gas dam law tax ban cap bus jet cup bid fee pay".split())
+
 # These words may be useful in an article but shared boilerplate and a
 # news category are insufficient for matching two accounts of an event.
 GENERAL = set("""government official source local public international country state minister president
@@ -93,6 +105,7 @@ def tokens(value):
     text = unicodedata.normalize("NFKD", value)
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
     words = re.findall(r"[a-z]{4,}|[0-9]{2,}", text.casefold())
+    words += [word for word in re.findall(r"\b[a-z]{3}\b", text.casefold()) if word in SHORT_SUBJECTS]
     words += [w.lower() for w in re.findall(r"\b[A-Z]{2,3}\b", text)]
     return {ACTION.get(w, singular(w)) for w in words if w not in STOP and not re.fullmatch(r"20\d\d", w)}
 
@@ -337,9 +350,10 @@ def other_angles(pages, words, containing):
     return sorted(found, key=lambda pair: (-found[pair], pair))
 
 
-def overlaps(labels, pages=None):
+def overlaps(labels, pages=None, outlets=None):
     """Sparse term index. A match is a reason to read, never to publish."""
     words = [tokens(label) for label in labels]
+    titles = [specific(terms) for terms in words] if outlets else []
     # Distinguish names from the surrounding description. A shared head of
     # state or country alone often links unrelated reports on the same day.
     # Use case only to order reads, never to exclude or verify a source.
@@ -382,6 +396,19 @@ def overlaps(labels, pages=None):
                 score += 3
             elif not (detail - ACTIONS - OCCASIONS):
                 score *= .5
+            # A third differently worded headline on another host can
+            # prioritize a read. Only use terms in all three index labels.
+            if outlets and outlets[a] != outlets[b]:
+                anchors = (titles[a] & titles[b]) - OCCASIONS
+                subjects = (anchors & detail) - ACTIONS
+                candidates = {i for t in subjects if len(containing[t]) <= 12
+                              for i in containing[t] if t in titles[i]}
+                if len(anchors) >= 3 and any(
+                    outlets[i] not in (outlets[a], outlets[b]) and
+                    titles[i] not in (titles[a], titles[b]) and len(anchors & titles[i]) >= 3
+                    for i in candidates
+                ):
+                    score += 4
         elif (descriptive[a] and descriptive[b] and not detail):
             score *= .45
         matches.append((-score, a, b))
@@ -405,13 +432,13 @@ def event_pairs(rows):
         # Require related details to appear together in each report. A
         # background mention several paragraphs away cannot complete a match.
         windows = [set.union(*paragraphs[i:i+2]) for i in range(max(1, len(paragraphs)-1))]
-        features.append((heading, lead, terms, names, windows))
+        features.append((heading, lead, terms, names, windows, paragraphs))
     pairs = []
     for a, b in combinations(range(len(rows)), 2):
         if rows[a]["section"] == rows[b]["section"]:
             continue
-        ha, la, ta, na, wa = features[a]
-        hb, lb, tb, nb, wb = features[b]
+        ha, la, ta, na, wa, pa = features[a]
+        hb, lb, tb, nb, wb, pb = features[b]
         common = ta & tb
         # Each report must support the connection in visible body text.
         # A shared name alone, or two interesting headlines, cannot do so.
@@ -454,8 +481,22 @@ def event_pairs(rows):
                       if (shared := x & y) & subjects and shared & anchors), default=0)
         if nearby < 3:
             continue
+        # Two long articles on different decisions often repeat the same
+        # background. Require a concrete subject in both openings, or a
+        # headline detail with strong support in a nearby passage in each.
+        # Keep shorter reports and local/eyewitness leads discoverable.
+        if min(len(pa), len(pb)) >= 3 and not (
+                (early & subjects and len(early) >= 3 and early & anchors) or
+                any(len(shared := x & y) >= 5 and shared & anchors & subjects and
+                    len(shared & subjects) >= 2 for x in wa for y in wb)):
+            continue
+        # Spend scarce follow-up reads on stories with several matching
+        # details distributed across both texts. Repeating one fact in
+        # many paragraphs should not outrank a more detailed account.
+        support = min(sum(bool(line & subjects) for line in text) for text in (pa, pb))
         score = (3 * min(len(focus), 5) + 2 * min(len(names), 4) +
-                 min(len(anchors), 5) + min(nearby, 10) + 3 * bool(details & ACTIONS))
+                 min(len(anchors), 5) + min(nearby, 10) + 3 * bool(details & ACTIONS) +
+                 3 * min(support, len(subjects), 4) + 2 * min(len(early & subjects), 4))
         pairs.append((-score, a, b))
     return [(a, b) for _, a, b in sorted(pairs)]
 
@@ -761,7 +802,8 @@ def discover(request):
         leads = [(p, url, label) for p in sites for url, label in p.links.items() if url not in prior
                  and hashlib.sha256(url.encode()).hexdigest() not in used]
         labels = [label for _, _, label in leads]
-        candidates = overlaps(labels)
+        outlets = [p.host for p, _, _ in leads]
+        candidates = overlaps(labels, outlets=outlets)
         seeds = issuer_seeds(leads) + newsroom_seeds(leads, candidates)
         follow_ups = follow_up_seeds(leads, previous)
         # Try an assortment of publishers. Later waves reuse good pages and
@@ -821,7 +863,7 @@ def discover(request):
                 if page:
                     pages[i] = page
             if len(pages) > before and len(checked) < budget:
-                candidates = overlaps(labels, pages)
+                candidates = overlaps(labels, pages, outlets)
     rows = list(pages.values())
     pairs = event_pairs(rows)
     # Keep failed reads out of an immediate recovery too. Only the caller's

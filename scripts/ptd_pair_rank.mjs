@@ -133,3 +133,36 @@ export function rankEvidence(a,b,cache){
   if(common(x.credited,y.credited).length){score-=24;reason='shared agency attribution';}
   return {score:Math.max(-24,score),reason};
 }
+
+// A long-form candidate needs facts distributed across the two reports.
+// Count distinct passages, not repeated mentions of one place or person.
+// A number alone (especially a year) never qualifies as a match.
+function detailTerms(line){
+  const set=terms(line);
+  for(const n of line.match(/\b\d{2,}(?:[.,]\d+)*\b/g)||[]){
+    if(!/^20\d\d$/.test(n))set.add(n);
+  }
+  return set;
+}
+export function passageSupport(a,b,cache=new Map()){
+  function rows(p){
+    if(!cache.has(p))cache.set(p,p.lines.map(detailTerms));
+    return cache.get(p);
+  }
+  const left=rows(a),right=rows(b);
+  const topic=new Set([...terms(a.heading),...terms(b.heading)]);
+  const facts=new Set(),ls=new Set(),rs=new Set();
+  let lead=0;
+  for(const [i,l] of left.entries())for(const [j,r] of right.entries()){
+    if(a.lines[i]===b.lines[j])continue;
+    const shared=common(l,r);
+    const detail=shared.filter(x=>!topic.has(x));
+    if(i<2&&j<2)lead=Math.max(lead,shared.length);
+    if(shared.length<3||!detail.length||!shared.some(x=>/^\p{L}/u.test(x)))continue;
+    ls.add(i);rs.add(j);
+    for(const x of detail)facts.add(x);
+  }
+  const spread=Math.min(ls.size,rs.size,Math.floor(facts.size/2));
+  return {lead,spread,details:facts.size,
+    score:Math.min(12,spread*3)+Math.min(8,facts.size)+Math.min(5,lead)};
+}

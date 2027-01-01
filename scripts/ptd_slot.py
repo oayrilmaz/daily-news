@@ -64,7 +64,7 @@ def previous_edition(rows, run_id, now, items):
 
 
 def choose(rows, run_id, now, *, count, attempt=1):
-    """The first scheduled run on main owns the Eastern publication date.
+    """Allow the first scheduled run only if no manual run already intervened.
 
     GitHub may deliver two triggers together, several hours late, or out of
     order. Count earlier triggers, including interrupted ones, without relying
@@ -81,9 +81,17 @@ def choose(rows, run_id, now, *, count, attempt=1):
         return None
     if not start <= instant(current["created_at"]) <= now or count >= TARGET:
         return None
-    earlier = [r for r in rows if r["id"] < run_id and r["event"] == "schedule"
-               and r["head_branch"] == "main" and instant(r["created_at"]) >= start]
-    return None if earlier else "primary"
+    # A dispatch can restore an edition if GitHub never creates its morning
+    # run. Don't spend again if the original or fallback arrives after that.
+    # Explicit manual recovery itself is still allowed through main().
+    for row in rows:
+        if (row["id"] == run_id or row["head_branch"] != "main" or
+                row["event"] not in ("schedule", "workflow_dispatch") or
+                instant(row["created_at"]) < start):
+            continue
+        if row["id"] < run_id or row["event"] == "workflow_dispatch":
+            return None
+    return "primary"
 
 
 def scheduled_history(api, run_id):
@@ -134,6 +142,12 @@ def held_pairs(api, rows, run_id, now, *, request=None, service=None, lookback=d
                 continue
             step, = [s for s in job["steps"] if s["name"] ==
                      "Research real events and independently review source evidence"]
+            # A duplicate schedule has an explicit skipped research step.
+            # Never infer a skip from a missing job, log or API response.
+            if step["conclusion"] == "skipped" and row["event"] == "schedule":
+                if service is not None:
+                    service.append("skipped")
+                continue
             if step["conclusion"] not in ("success", "failure"):
                 continue
             start, end = instant(step["started_at"]), instant(step["completed_at"]) + dt.timedelta(seconds=1)
@@ -218,7 +232,7 @@ def main():
         held = held_pairs(api, rows or [], run_id, now, service=service, lookback=MORNING_LOOKBACK)
         print(f"Loaded {len(held)} recently held source pairs for this scan.")
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
-            if service[:1] == ["small"]:
+            if next((s for s in service if s != "skipped"), None) == "small":
                 print("Using a smaller evidence packet after the last service restriction.")
                 print("PTD_NEWS_COMPACT=1", file=f)
             if held:

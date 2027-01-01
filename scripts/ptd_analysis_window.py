@@ -24,12 +24,16 @@ def available(api, rows, now, run_id, *, read=held_pairs):
               now - SERVICE_WINDOW <= instant(r["created_at"]) <= now]
     if not recent or any(r["status"] != "completed" for r in recent):
         return False
-    latest = max(recent, key=lambda r:r["id"])
-    if latest.get("run_attempt") != 1:
-        return False
-    signals = []
-    read(api, [latest], run_id, now, service=signals, lookback=SERVICE_WINDOW)
-    return signals == ["normal"]
+    # An idle backup does not supersede the latest actual publisher result.
+    # Missing evidence, quota failures and reruns still close the window.
+    for row in sorted(recent, key=lambda r:r["id"], reverse=True)[:3]:
+        if row.get("run_attempt") != 1:
+            return False
+        signals = []
+        read(api, [row], run_id, now, service=signals, lookback=SERVICE_WINDOW)
+        if signals != ["skipped"]:
+            return signals == ["normal"]
+    return False
 
 
 def main():

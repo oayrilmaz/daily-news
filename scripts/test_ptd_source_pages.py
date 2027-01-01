@@ -248,6 +248,38 @@ def scenario(blocked=False):
 
 
 class MatcherTests(unittest.TestCase):
+    def test_concrete_short_subjects_but_not_shared_regional_dates_can_prompt_a_read(self):
+        self.assertEqual(d.overlaps(["Tunis gas tax reduced again", "Tunis to cut tax on gas"]), [(0, 1)])
+        self.assertFalse(d.overlaps(["Este viernes distintas escuelas fueron evacuadas, según fuentes",
+                                     "Este viernes fueron hallados restos, según autoridades"]))
+
+    def test_three_distinct_outlets_can_prioritize_but_not_create_a_match(self):
+        titles = ["Bergen coastal turbine starts spinning", "Bergen increases coastal turbine capacity",
+                  "Lisbon suspends riverside ferry operations", "Riverside ferry halted in Lisbon",
+                  "Lisbon delays riverside ferry service"]
+        original = d.overlaps(titles)
+        self.assertEqual(original[0], (0, 1))
+        self.assertEqual(d.overlaps(titles, outlets=list("abcdc")), original)
+        ranked = d.overlaps(titles, outlets=list("abcde"))
+        self.assertCountEqual(ranked, original)
+        self.assertEqual(ranked[0], (2, 3))
+
+    def test_shared_airport_background_is_not_a_second_report_about_added_flights(self):
+        left = {"section":"a", "heading":"Airline adds flights to Dubai for holiday traffic",
+                "lines":["An airline added flights to Dubai to handle holiday traffic.",
+                         "The carrier allocated a larger plane to the route.",
+                         "The terminal expansion in Dubai will bring more passengers through the airport next year."]}
+        other = {"section":"b", "heading":"Dubai opens new airport terminal for passengers",
+                 "lines":["Dubai has opened an airport terminal serving passengers.",
+                          "The mayor cut a ribbon at the entrance.",
+                          "The terminal expansion in Dubai is part of a plan to draw tourists."]}
+        right = {"section":"c", "heading":"Dubai to see more flights as airline expands holiday schedule",
+                 "lines":["The airline scheduled flights to Dubai as holiday travel picked up.",
+                          "The carrier brought in a larger plane.",
+                          "Passengers on the route will use a terminal at the airport."]}
+        self.assertEqual(d.event_pairs([left, other, right]), [(0, 2)])
+        self.assertEqual(d.event_pairs([right, other, left]), [(0, 2)])
+
     def test_eyewitness_opening_can_introduce_same_event_in_second_paragraph(self):
         left = {"section":"one", "heading":"Lisbon opens riverside tramway extension",
                 "lines":["Lisbon opened a riverside tramway extension near the harbour on Tuesday."]}

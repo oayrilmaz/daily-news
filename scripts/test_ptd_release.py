@@ -149,8 +149,9 @@ def check_editions(root):
 
 def check_slots():
     workflow=(ROOT/'.github/workflows/ptd-world-news.yml').read_text(encoding='utf-8')
-    assert workflow.count('cron:')==1 and "- cron: '17 7 * * *'" in workflow
-    assert "timezone: 'America/New_York'" in workflow and 'workflow_dispatch:' in workflow
+    assert workflow.count('cron:')==2 and "- cron: '17 7 * * *'\n      timezone: 'America/New_York'" in workflow
+    assert "- cron: '43 14 * * *'" in workflow and workflow.count('timezone:')==1
+    assert 'workflow_dispatch:' in workflow and 'cancel-in-progress: false' in workflow
     assert workflow.index('ptd_delivery.mjs --new') < workflow.index('ptd_slot.py --verify-count')
     now=dt.datetime(2026,12,21,12,17,tzinfo=UTC)
     def row(n,hour,state='completed'):
@@ -165,7 +166,25 @@ def check_slots():
     assert choose([current,row(70,4)],200,now,count=0)=='primary'
     assert choose([current,row(220,12,'queued')],200,now,count=1)=='primary'
     assert choose([current,{**first,'head_branch':'test'}],200,now,count=0)=='primary'
-    assert choose([current,{**first,'event':'workflow_dispatch'}],200,now,count=0)=='primary'
+    assert not choose([current,{**first,'event':'workflow_dispatch'}],200,now,count=0)
+    # A delayed or absent morning trigger is recoverable without paying for
+    # another round after a failed, interrupted or partial editorial run.
+    for month in (1,7):
+        clock=dt.datetime(2027,month,1,14,46,tzinfo=UTC)
+        def trigger(n,hour,minute,**extra):
+            return {**row(n,hour),'created_at':clock.replace(hour=hour,minute=minute).isoformat(),**extra}
+        morning=trigger(100,12 if month==1 else 11,17)
+        backup=trigger(200,14,43,status='in_progress')
+        delayed=trigger(300,14,45,status='queued')
+        assert choose([backup],200,clock,count=0)=='primary'
+        assert choose([delayed,backup],200,clock,count=0)=='primary'
+        assert not choose([backup,delayed],300,clock,count=0)
+        for result in ('success','failure','cancelled','timed_out'):
+            assert not choose([backup,{**morning,'conclusion':result}],200,clock,count=2)
+        manual={**morning,'event':'workflow_dispatch','conclusion':'failure'}
+        assert not choose([backup,manual],200,clock,count=0)
+        assert not choose([backup,{**manual,'id':400}],200,clock,count=0)
+        assert choose([backup,{**manual,'created_at':'2026-12-31T22:00:00Z'}],200,clock,count=0)=='primary'
     assert choose([current],200,now,count=9)=='primary'
     assert not choose([current],200,now,count=10)
     assert not choose([current],200,now,count=24)

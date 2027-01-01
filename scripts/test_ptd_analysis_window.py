@@ -42,6 +42,20 @@ def check():
         assert available("repo",[morning],published+dt.timedelta(hours=24),3)
         assert get.call_count==4
     assert not available("repo",[morning],published+dt.timedelta(hours=24,seconds=1),3,read=unexpected)
+    backup = {**morning,"id":2,"created_at":"2026-07-01T14:43:00Z"}
+    def job_info(conclusion):
+        return json.dumps({"jobs":[dict(id=100,run_id=2,run_attempt=1,status="completed",
+                                  steps=[{**research,"conclusion":conclusion}])]}).encode()
+    skip = job_info("skipped")
+    blocked = log + b"2026-07-01T11:21:01.100Z ##[error]Drafting HTTP 429.\n"
+    for payload,expected in ((log,True),(blocked,False),(b"",False)):
+        with patch("ptd_slot.subprocess.check_output",side_effect=[skip,records,payload]) as get:
+            assert available("repo",[morning,backup],late,3)==expected
+            assert get.call_count==3
+    for rows, replies in (([backup],[skip]),([morning,backup],[b"{}"]),
+                          ([morning,backup],[job_info("failure"),b""])):
+        with patch("ptd_slot.subprocess.check_output",side_effect=replies):
+            assert not available("repo",rows,late,3)
     print("Scenario scheduling and outage checks passed.")
 
 
