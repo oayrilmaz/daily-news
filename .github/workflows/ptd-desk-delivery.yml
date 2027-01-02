@@ -1,0 +1,21 @@
+name: PTD Today - Verify live desk articles
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/ptd_desk_reviews.json']
+permissions:
+  contents: read
+jobs:
+  delivery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Wait for Pages and verify every article for this Eastern date
+        run: node scripts/ptd_delivery.mjs --new
